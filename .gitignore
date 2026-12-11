@@ -1,0 +1,20 @@
+# Android / Gradle
+*.iml
+.gradle/
+local.properties
+/.idea/
+.DS_Store
+
+# Build outputs
+/build/
+/app/build/
+*/build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+Margin.apk
+
+# Note: android-signing/debug.keystore is intentionally committed.
+# app/build.gradle uses it as the fixed signing key for every build.

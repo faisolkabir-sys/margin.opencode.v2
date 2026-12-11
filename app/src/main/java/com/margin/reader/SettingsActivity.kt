@@ -1,0 +1,223 @@
+package com.margin.reader
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.view.Gravity
+import android.view.View
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Toast
+
+/** Settings: reading defaults, notebooks, tools, saving.
+ *  Annotation colours are edited on the reader's tool strip (see annotationToolsSection). */
+class SettingsActivity : Activity() {
+
+	private companion object { const val REQ_NB_FOLDER = 33 }
+
+	private lateinit var body: LinearLayout
+	private var scrollView: ScrollView? = null
+	private var notebookCardView: LinearLayout? = null
+	private var notebookSectionView: LinearLayout? = null
+	private var notebookScrolled = false
+
+	override fun onCreate(saved: Bundle?) {
+		super.onCreate(saved)
+		val c = this
+		val root = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; fitsSystemWindows = true; setBackgroundColor(Ui.GROUND) }
+		val top = LinearLayout(c).apply {
+			orientation = LinearLayout.HORIZONTAL
+			gravity = Gravity.CENTER_VERTICAL
+			setPadding(Ui.dp(c, 4f), 0, Ui.dp(c, 12f), 0)
+			minimumHeight = Ui.dp(c, 56f)
+		}
+		top.addView(Ui.icon(c, R.drawable.ic_back) { finish() })
+		top.addView(Ui.text(c, "Settings", 24f, Ui.INK, Ui.SERIF).apply { setPadding(Ui.dp(c, 8f), 0, 0, 0) })
+		root.addView(top)
+		body = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; setPadding(Ui.dp(c, 20f), 0, Ui.dp(c, 20f), Ui.dp(c, 40f)) }
+		val sv = ScrollView(c).apply { addView(body) }
+		scrollView = sv
+		root.addView(sv, Ui.lp(Ui.MATCH, 0, 1f))
+		setContentView(root)
+		window.statusBarColor = Ui.GROUND
+		build()
+	}
+
+	private fun header(s: String) = Ui.text(this, s, 13f, Ui.ACCENT, Ui.SANS_MEDIUM).apply { setPadding(0, Ui.dp(context, 26f), 0, Ui.dp(context, 10f)) }
+
+	private fun card(): LinearLayout = LinearLayout(this).apply {
+		orientation = LinearLayout.VERTICAL
+		background = Ui.round(Ui.PANEL, Ui.dpf(context, 14f), Ui.dp(context, 1f), Ui.LINE)
+		setPadding(Ui.dp(context, 16f), Ui.dp(context, 8f), Ui.dp(context, 16f), Ui.dp(context, 8f))
+	}
+
+	/**
+	 * The one notebook card (both layouts of Settings use it): opening mode,
+	 * auto-hide, direct typing, paper, first-notebook suggestion, and the
+	 * shared-storage folder for synced copies. Notebooks themselves autosave
+	 * continuously inside Margin; the folder only receives mirrors.
+	 */
+	private fun notebookCard(): LinearLayout {
+		val c = this
+		val nbc = card()
+		nbc.addView(Ui.text(c, "Default notebook opening mode", 14f))
+		nbc.addView(Sheets.segment(c, arrayOf("Floating popup", "Docked beside PDF"), if (Store.notebookFloating(c)) 0 else 1) { Store.setNotebookFloating(c, it == 0) })
+		nbc.addView(Sheets.switchRow(c, "Hide floating Notebook when touching main PDF", Store.notebookAutoHide(c)) { Store.setNotebookAutoHide(c, it) })
+		nbc.addView(Ui.text(c, "When off, the floating notebook shows a hide button; a docked notebook always shows one.", 12.5f, Ui.MUTED).apply { setPadding(0, 0, 0, Ui.dp(c, 8f)) })
+		nbc.addView(Sheets.switchRow(c, "Direct typing on blank pages", Store.directTyping(c)) { Store.setDirectTyping(c, it) })
+		nbc.addView(Ui.text(c, "Paper for new notebook pages", 14f).apply { setPadding(0, Ui.dp(c, 8f), 0, Ui.dp(c, 8f)) })
+		nbc.addView(Sheets.segment(c, Notebooks.PAPERS.toTypedArray(), Store.paper(c)) { Store.setPaper(c, it) })
+		nbc.addView(Ui.text(c, "A book's first notebook is suggested as", 14f).apply { setPadding(0, Ui.dp(c, 12f), 0, Ui.dp(c, 8f)) })
+		nbc.addView(Sheets.segment(c, arrayOf("One for the book", "One for its subject"), if (Store.subjectNotebooks(c)) 1 else 0) { Store.setSubjectNotebooks(c, it == 1) })
+		nbc.addView(Ui.text(c, "Synced copies folder", 14f).apply { setPadding(0, Ui.dp(c, 12f), 0, Ui.dp(c, 2f)) })
+		nbc.addView(Ui.text(c, if (Notebooks.hasPublicFolder(c)) "Chosen — copies sync to a “Margin Notebooks” folder there. Notebooks stay usable without it." else "Not chosen — notebooks are kept only inside Margin, which is fine.", 12.5f, Ui.MUTED).apply { setPadding(0, 0, 0, Ui.dp(c, 4f)) })
+		nbc.addView(Sheets.row(c, R.drawable.ic_folder, "Choose SD card / shared folder…") { pickNotebookFolder() })
+		nbc.addView(View(c), LinearLayout.LayoutParams(1, Ui.dp(c, 8f)))
+		return nbc
+	}
+
+
+	/** Annotation colours are edited in the reader, on the tool strip (tap a colour dot
+	 *  twice / hold any dot). Settings carries no colour editing, sets or names anymore. */
+	private fun annotationToolsSection(): LinearLayout {
+		val c = this
+		val wrap = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+		wrap.addView(header("ANNOTATION TOOLS"))
+		val tip = LinearLayout(c).apply {
+			orientation = LinearLayout.VERTICAL
+			background = Ui.round(Ui.ACCENT_SOFT, Ui.dpf(c, 14f), Ui.dp(c, 1f), Ui.ACCENT)
+			setPadding(Ui.dp(c, 16f), Ui.dp(c, 14f), Ui.dp(c, 16f), Ui.dp(c, 14f))
+		}
+		tip.addView(Ui.text(c, "Colours are edited in the reader", 14.5f, Ui.INK, Ui.SANS_MEDIUM))
+		tip.addView(Ui.text(c, "Tap a colour dot twice in the tool strip \u2014 or hold any dot \u2014 to change its colour right there.", 13f, Ui.MUTED).apply { setPadding(0, Ui.dp(c, 6f), 0, 0) })
+		wrap.addView(tip)
+		return wrap
+	}
+
+	/** Lets the user pick the shared-storage root that receives synced notebook copies. */
+	private fun pickNotebookFolder() {
+		try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION), REQ_NB_FOLDER) }
+		catch (_: Throwable) { toast("Folder picker unavailable") }
+	}
+
+	override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+		super.onActivityResult(requestCode, resultCode, data)
+		if (requestCode != REQ_NB_FOLDER || resultCode != RESULT_OK) return
+		val uri: Uri = data?.data ?: return
+		try {
+			Notebooks.setPublicFolder(this, uri)
+			Notebooks.syncClosed(applicationContext, Store.notebooks(this).map { it.id }) { error ->
+				runOnUiThread { if (!isFinishing) toast(if (error == null) "Closed notebooks copied to the folder" else "Folder sync failed: $error") }
+			}
+			build()
+		} catch (t: Throwable) { toast("Folder access failed: ${t.message}") }
+	}
+
+	private fun build() {
+		val c = this
+		val notebookSectionFirst = intent.getBooleanExtra("notebook_section", false)
+		body.removeAllViews()
+
+		// One fixed order for every entry point. Opening from a notebook's menu
+		// (notebook_section) scrolls to Notebooks below instead of reordering.
+		body.addView(annotationToolsSection())
+		body.addView(readingSection())
+		val nbWrap = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+		nbWrap.addView(header("NOTEBOOKS"))
+		val nbCard = notebookCard()
+		nbWrap.addView(nbCard)
+		notebookCardView = nbCard
+		notebookSectionView = nbWrap
+		body.addView(nbWrap)
+		body.addView(toolsSection())
+		body.addView(librarySection())
+		body.addView(libraryDisplaySection())
+		body.addView(aboutSection())
+
+		if (notebookSectionFirst && !notebookScrolled) { notebookScrolled = true; scrollToNotebooks() }
+	}
+
+	/** Notebook-menu entry: scroll to the Notebooks card and flash it briefly. */
+	private fun scrollToNotebooks() {
+		val sv = scrollView ?: return
+		val card = notebookCardView ?: return
+		val section = notebookSectionView ?: return
+		sv.post {
+			if (isFinishing) return@post
+			sv.smoothScrollTo(0, (section.top - Ui.dp(this, 8f)).coerceAtLeast(0))
+			val orig = card.background
+			card.background = Ui.round(Ui.ACCENT_SOFT, Ui.dpf(this, 14f), Ui.dp(this, 2f), Ui.ACCENT)
+			card.postDelayed({ if (!isFinishing) card.background = orig }, 1600)
+		}
+	}
+
+	private fun readingSection(): LinearLayout {
+		val c = this
+		val wrap = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+		wrap.addView(header("READING"))
+		val box = card()
+		box.addView(Sheets.switchRow(c, "Highlighter: a line down the margin highlights the lines beside it", Store.marginHighlight(c)) { Store.setMarginHighlight(c, it) })
+		box.addView(Ui.text(c, "Page slider", 14f).apply { setPadding(0, Ui.dp(c, 8f), 0, Ui.dp(c, 8f)) })
+		box.addView(Sheets.segment(c, arrayOf("Horizontal (bottom)", "Vertical (right edge)"), if (Store.sliderVertical(c)) 1 else 0) { Store.setSliderVertical(c, it == 1) })
+		box.addView(Ui.text(c, "Layout for PDFs opened for the first time (the layout button at the top changes the open PDF: layout, page colour)", 14f).apply { setPadding(0, Ui.dp(c, 12f), 0, Ui.dp(c, 8f)) })
+		box.addView(Sheets.segment(c, arrayOf("Scroll", "Single page", "Two pages"), Store.defaultLayout(c)) { Store.setDefaultLayout(c, it) })
+		box.addView(Ui.text(c, "Default page colour for PDFs opened for the first time", 14f).apply { setPadding(0, Ui.dp(c, 12f), 0, Ui.dp(c, 8f)) })
+		box.addView(Sheets.segment(c, arrayOf("Day", "Sepia", "Night", "Black"), Store.defaultColour(c).coerceIn(0, 3)) { Store.setDefaultColour(c, it) })
+		box.addView(Sheets.switchRow(c, "Hide bars while scrolling", Store.hideBars(c)) { Store.setHideBars(c, it) })
+		box.addView(Sheets.switchRow(c, "Keep the screen on while reading", Store.keepScreenOn(c)) { Store.setKeepScreenOn(c, it) })
+		box.addView(Sheets.switchRow(c, "Annotation margin markers", Store.marginMarkers(c)) { Store.setMarginMarkers(c, it) })
+		wrap.addView(box)
+		return wrap
+	}
+
+	private fun toolsSection(): LinearLayout {
+		val c = this
+		val wrap = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+		wrap.addView(header("TOOLS"))
+		wrap.addView(Ui.text(c, "Bottom bar: " + Store.mainBar(c).size + " / 6 tools · Long-press text: " + Store.textMenu(c).size + " / 7 · Empty space: " + Store.emptyMenu(c).size + " / 8. Also the long-press menus on text and on an empty place.", 13f, Ui.MUTED).apply { setPadding(0, 0, 0, Ui.dp(c, 8f)) })
+		wrap.addView(card().apply { addView(Sheets.row(c, R.drawable.ic_settings, "Customize Tools") { Tools.open(c) { build() } }) })
+		return wrap
+	}
+
+	private fun librarySection(): LinearLayout {
+		val c = this
+		val wrap = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+		wrap.addView(header("LIBRARY, STORAGE & PERFORMANCE"))
+		val sv = card()
+		sv.addView(Sheets.switchRow(c, "Find new PDFs when Margin opens (Library → ↻ does it any time)", Store.autoScan(c)) { Store.setAutoScan(c, it) })
+		sv.addView(Ui.text(c, "Initial preview batch (pages)", 14f).apply { setPadding(0, Ui.dp(c, 8f), 0, Ui.dp(c, 8f)) })
+		val batches = listOf(30, 60, 100)
+		sv.addView(Sheets.segment(c, batches.map { it.toString() }.toTypedArray(), batches.indexOf(Store.initialRenderBatch(c)).coerceAtLeast(0)) { Store.setInitialRenderBatch(c, batches[it]) })
+		sv.addView(Sheets.switchRow(c, "Save automatically", Store.autoSave(c)) { Store.setAutoSave(c, it) })
+		sv.addView(Ui.text(c, "On: PDFs up to 80 MB are saved a few seconds after each change. Larger PDFs, and all PDFs when this is off, are saved when you switch tabs, close a PDF or leave the app.", 12.5f, Ui.MUTED).apply { setPadding(0, 0, 0, Ui.dp(c, 10f)) })
+		wrap.addView(sv)
+		return wrap
+	}
+
+	/** Mirrors the Library toolbar toggles (A−/A+ and Tiles/List) — same Store keys, both places stay in sync. */
+	private fun libraryDisplaySection(): LinearLayout {
+		val c = this
+		val wrap = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+		wrap.addView(header("LIBRARY DISPLAY"))
+		val box = card()
+		box.addView(Sheets.switchRow(c, "Larger text on folder and subject rows", Store.largeFolderText(c)) { Store.setLargeFolderText(c, it) })
+		box.addView(Sheets.switchRow(c, "PDFs as a list instead of tiles", Store.libraryList(c)) { Store.setLibraryList(c, it) })
+		box.addView(Ui.text(c, "Same toggles as in Library (A− / A+ and Tiles / List).", 12.5f, Ui.MUTED).apply { setPadding(0, 0, 0, Ui.dp(c, 8f)) })
+		wrap.addView(box)
+		return wrap
+	}
+
+	private fun aboutSection(): LinearLayout {
+		val c = this
+		val wrap = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+		wrap.addView(header("ABOUT"))
+		val v = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "" } catch (_: Throwable) { "" }
+		wrap.addView(Ui.text(c, "Margin $v — built on MuPDF. Licence: GNU AGPL 3.0. If you give this app to anyone, you must also give them its full source code.", 13f, Ui.MUTED))
+		return wrap
+	}
+
+
+	private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+
+}
