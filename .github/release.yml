@@ -1,0 +1,19 @@
+# Auto-generated formal release notes (GitHub Release -> "Generate release notes").
+# The preview release body itself lives in docs/releases/preview.md.
+changelog:
+  exclude:
+    labels:
+      - duplicate
+      - wontfix
+  categories:
+    - title: Bug fixes
+      labels:
+        - bug
+        - fix
+    - title: New features
+      labels:
+        - enhancement
+        - feature
+    - title: Other changes
+      labels:
+        - "*"

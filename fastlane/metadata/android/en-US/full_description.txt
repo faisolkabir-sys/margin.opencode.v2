@@ -1,0 +1,32 @@
+Margin is a fast, offline PDF reader for study. Read, highlight, annotate — and keep a notebook open beside every book. Your notes are saved into the PDF itself as standard annotations, so they stay readable in other PDF apps.
+
+READ
+• Library with front-page covers, Continue reading, and Recent · All · Favourites · Folders · Subjects tabs
+• Scroll, single-page, two-page and crop-margins layouts, per PDF
+• Day, Sepia, Night and Black page colours, per PDF
+• Contents, Notes, Pages and Search in one panel; tap the title to jump to a page
+• Tabs for several books at once; fill PDF forms
+
+ANNOTATE — all saved into the PDF
+• Highlight in four colours (rename them, or save your own sets), underline, strike-out and squiggly
+• Sticky notes, text boxes, typewriter text, shapes, your own stamps, pictures on the page, file attachments and links
+• Pen and highlighter with undo/redo; capture part of the screen into any note
+• Notes panel groups everything by chapter and page — filter by colour, label, notes, highlights or pen, then copy, share, or export a PDF of just the annotated pages
+
+STUDY NOTEBOOKS
+• One notebook per book, or one per subject shared across books
+• Floating, docked at the side, or docked below the book — on phones the book keeps its full width
+• Plain, lined, dotted or squared paper; notebooks autosave continuously
+• Drag selected text, a highlight or a capture into the notebook; each piece keeps a chip that jumps back to its page in the book
+• Optional synced copies mirrored to a folder you choose
+
+PRIVATE BY DESIGN
+• No account, no tracking, no ads — Margin doesn't even ask for internet access
+• Your PDFs and notes stay on your device unless you share them
+
+PREVIEW BUILD
+This is a preview of Margin 1.0.1, provided for testing and feedback — not yet a stable release. Callout creation is temporarily hidden while its interaction is redesigned; existing callouts remain fully supported. Please report problems from inside the repo's issue tracker.
+
+Margin is free software under the AGPL-3.0 licence. Built on MuPDF 1.28.5. If you pass Margin on to others, its full source must go with it.
+
+Requires Android 5.1 or newer.
