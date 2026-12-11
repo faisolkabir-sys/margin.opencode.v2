@@ -494,6 +494,24 @@ object Store {
 	fun setMarginMarkers(ctx: Context, value: Boolean) = prefs(ctx).edit().putBoolean("marginMarkers", value).apply()
 	fun notebookFloating(ctx: Context) = prefs(ctx).getBoolean("notebookFloating", true)
 	fun setNotebookFloating(ctx: Context, value: Boolean) = prefs(ctx).edit().putBoolean("notebookFloating", value).apply()
+
+	/** Notebook placements. The menu and Settings write this one pref (no session-only state). */
+	const val PLACE_FLOAT = 0
+	const val PLACE_RIGHT = 1
+	const val PLACE_BOTTOM = 2
+
+	/** Where the notebook sits: floating over the book, docked right, or docked below it. Legacy boolean migrates. */
+	fun notebookPlacement(ctx: Context): Int {
+		val p = prefs(ctx)
+		if (!p.contains("notebookPlace")) return if (p.getBoolean("notebookFloating", true)) PLACE_FLOAT else PLACE_RIGHT
+		return p.getInt("notebookPlace", PLACE_FLOAT).coerceIn(PLACE_FLOAT, PLACE_BOTTOM)
+	}
+
+	fun setNotebookPlacement(ctx: Context, v: Int) = prefs(ctx).edit().putInt("notebookPlace", v.coerceIn(PLACE_FLOAT, PLACE_BOTTOM)).apply()
+
+	/** Dock-below height as a fraction of the space between the bars (portrait/phone reading). */
+	fun dockBottomHeight(ctx: Context) = prefs(ctx).getFloat("nbDockBottomH", 0.42f).coerceIn(0.28f, 0.7f)
+	fun setDockBottomHeight(ctx: Context, v: Float) = prefs(ctx).edit().putFloat("nbDockBottomH", v.coerceIn(0.28f, 0.7f)).apply()
 	fun notebookAutoHide(ctx: Context) = prefs(ctx).getBoolean("notebookAutoHide", true)
 	fun setNotebookAutoHide(ctx: Context, value: Boolean) = prefs(ctx).edit().putBoolean("notebookAutoHide", value).apply()
 	fun directTyping(ctx: Context) = prefs(ctx).getBoolean("directTyping", true)

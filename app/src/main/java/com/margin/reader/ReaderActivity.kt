@@ -172,7 +172,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	private lateinit var bookTop: LinearLayout
 	/** Notebook switcher chip name, in the pane header. */
 	private lateinit var nbChipName: TextView
-	/** Pane-header hide button (shown only where touch-to-hide cannot work). */
+	/** Pane-header hide button — docked mode only (a floating notebook hides on PDF touch). */
 	private lateinit var nbHideBtn: View
 	private lateinit var nbPageLabel: TextView
 	private lateinit var nbPrevBtn: TextView
@@ -307,8 +307,8 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		if (Store.mainBar(this) != dockIds) { buildDock(); fillToolStrip() }
 		mainPages.marginHighlight = Store.marginHighlight(this)
 		if (Store.sliderVertical(this) != slider.vertical) placeSlider()
-		val floating = Store.notebookFloating(this)
-		if (floating != defaultNoteFloat) { defaultNoteFloat = floating; noteFloat = floating }
+		val place = Store.notebookPlacement(this)
+		if (place != defaultNotePlace) { defaultNotePlace = place; notePlace = place }
 		placeNotebookPane()
 		updateNotebookBar()
 		mainPages.resumePreviews()
@@ -3388,8 +3388,9 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		val lp = slider.layoutParams as? FrameLayout.LayoutParams ?: return
 		slider.visibility = if (!barsShown || panel.visibility == View.VISIBLE && !isWide()) View.INVISIBLE else View.VISIBLE
 		val t = topWrap.height + Ui.dp(this, 10f)
-		val b = bottomBar.height + Ui.dp(this, 10f)
-		val rm = when { notesOpen() && !noteFloat -> noteBox.layoutParams.width; panel.visibility == View.VISIBLE -> panel.layoutParams.width; else -> 0 }
+		var b = bottomBar.height + Ui.dp(this, 10f)
+		if (notesOpen() && notePlace == Store.PLACE_BOTTOM) b += noteBox.layoutParams.height
+		val rm = when { notesOpen() && notePlace == Store.PLACE_RIGHT -> noteBox.layoutParams.width; panel.visibility == View.VISIBLE -> panel.layoutParams.width; else -> 0 }
 		if (lp.topMargin != t || lp.bottomMargin != b || lp.rightMargin != rm) { lp.topMargin = t; lp.bottomMargin = b; lp.rightMargin = rm; slider.layoutParams = lp }
 	}
 
@@ -3418,9 +3419,11 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 
 	private fun openPanel(t: Int) {
 		if (cur?.opened != true) return
-		if (notesOpen() && !noteFloat) hideNotebook()
+		// The panel stays in front of the notebook: docked panes (right or
+		// below) are never hidden by it — it overlays them temporarily.
 		val wasOpen = panel.visibility == View.VISIBLE
 		panel.visibility = View.VISIBLE
+		panel.bringToFront()
 		val lp = panel.layoutParams as FrameLayout.LayoutParams
 		lp.width = panelWidth()
 		panel.layoutParams = lp
@@ -4108,13 +4111,17 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	private lateinit var noteBox: LinearLayout
 	private lateinit var noteHead: LinearLayout
 	private lateinit var noteGrip: View
+	/** Top-edge grip of a bottom-docked notebook: drag to resize the split. */
+	private lateinit var noteBottomGrip: View
 	private var noteDoc: Doc? = null
 	private var noteNb: Store.Notebook? = null
 	/** The book's tab while the notebook is the active side. */
 	private var mainCur: Doc? = null
 	private var notesActive = false
-	private var noteFloat = true
-	private var defaultNoteFloat = true
+	private var notePlace = Store.PLACE_FLOAT
+	private var defaultNotePlace = Store.PLACE_FLOAT
+	/** Floating vs docked (either side) — most call sites only care about that distinction. */
+	private val noteFloat: Boolean get() = notePlace == Store.PLACE_FLOAT
 	private var notebookClosing = false
 	private var floatX = Float.NaN
 	private var floatY = Float.NaN
@@ -4128,7 +4135,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 
 	private fun buildNotebookPane() {
 		val c = this
-		defaultNoteFloat = Store.notebookFloating(c); noteFloat = defaultNoteFloat
+		defaultNotePlace = Store.notebookPlacement(c); notePlace = defaultNotePlace
 		noteBox = LinearLayout(c).apply {
 			orientation = LinearLayout.HORIZONTAL
 			// One rounded window: subtle 1 dp border, soft shadow, children clipped to the corners.
@@ -4176,16 +4183,32 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		}
 		chip.addView(ImageView(c).apply { setImageResource(R.drawable.ic_notebook); imageTintList = ColorStateList.valueOf(NOTE_COLOUR) },
 			LinearLayout.LayoutParams(Ui.dp(c, 20f), Ui.dp(c, 20f)).apply { rightMargin = Ui.dp(c, 8f) })
-		nbChipName = Ui.text(c, "Notebook", 15f, Ui.INK, Ui.SANS_MEDIUM).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END }
+		nbChipName = Ui.text(c, "Notebook", 15f, Ui.INK, Ui.SANS_MEDIUM).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END; maxWidth = Ui.dp(c, 170f) }
 		chip.addView(nbChipName, Ui.lp(Ui.WRAP, Ui.WRAP))
 		chip.addView(Ui.text(c, "▾", 13f, Ui.ACCENT, Ui.SANS_MEDIUM).apply { setPadding(Ui.dp(c, 6f), 0, 0, 0) })
 		noteHead.addView(chip, Ui.lp(Ui.WRAP, Ui.WRAP))
 		noteHead.addView(View(c), Ui.lp(0, 1, 1f))
 		nbHideBtn = Ui.icon(c, R.drawable.ic_chev_d, Ui.INK, 44f, "Hide notebook") { hideNotebook() }
 		noteHead.addView(nbHideBtn)
+		noteHead.addView(Ui.icon(c, R.drawable.ic_close, Ui.INK, 44f, "Close notebook") { closeNotebook() })
 		noteHead.addView(Ui.icon(c, R.drawable.ic_more, Ui.INK, 44f, "Notebook menu") { v -> notebookMenu(v) })
-		// Floating: drag the notebook by its top, but leave taps on the chip and buttons to those controls.
+		// Floating: drag the notebook by its header background/spacer only.
+		// The chip and buttons keep plain, immediate taps (no slop-gated drag
+		// competing with them) — with short notebook names the spacer between
+		// chip and buttons is wide enough to grab. Position is committed to
+		// prefs once on release, not on every move.
 		var dx = 0f; var dy = 0f
+		fun moveFloat(rawX: Float, rawY: Float) {
+			val edge = Ui.dpf(c, 12f)
+			floatX = (rawX + dx).coerceIn(edge, maxOf(edge, root.width - noteBox.width.toFloat() - edge))
+			floatY = (rawY + dy).coerceIn(edge, maxOf(edge, root.height - noteBox.height.toFloat() - edge))
+			noteBox.translationX = floatX; noteBox.translationY = floatY
+			placeNotebookPane()
+		}
+		fun commitFloatPos() {
+			if (floatX.isNaN()) return
+			Store.setFloatPosition(c, floatX / maxOf(1, root.width), floatY / maxOf(1, root.height))
+		}
 		val dragHeader = View.OnTouchListener { v, ev ->
 			if (!noteFloat) return@OnTouchListener false
 			if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN && v is ViewGroup) {
@@ -4198,14 +4221,8 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			}
 			when (ev.actionMasked) {
 				android.view.MotionEvent.ACTION_DOWN -> { dx = noteBox.translationX - ev.rawX; dy = noteBox.translationY - ev.rawY }
-				android.view.MotionEvent.ACTION_MOVE -> {
-					val edge = Ui.dpf(c, 12f)
-					floatX = (ev.rawX + dx).coerceIn(edge, maxOf(edge, root.width - noteBox.width.toFloat() - edge))
-					floatY = (ev.rawY + dy).coerceIn(edge, maxOf(edge, root.height - noteBox.height.toFloat() - edge))
-					noteBox.translationX = floatX; noteBox.translationY = floatY
-					Store.setFloatPosition(c, floatX / maxOf(1, root.width), floatY / maxOf(1, root.height))
-					placeNotebookPane()
-				}
+				android.view.MotionEvent.ACTION_MOVE -> moveFloat(ev.rawX, ev.rawY)
+				android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> commitFloatPos()
 			}
 			true
 		}
@@ -4229,6 +4246,25 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		}
 		notePages.onFrame = { if (inline != null && pages === notePages) layoutInline() }
 		notePages.onBackChip = { _, an -> an.link?.let { openLink(it) } ?: toast("This piece has no link") }
+		// Top-edge grip of the bottom-docked notebook: drag to resize the split.
+		noteBottomGrip = FrameLayout(c).apply {
+			setBackgroundColor(Ui.GROUND)
+			visibility = View.GONE
+			addView(View(c).apply { background = Ui.round(0xFFB9B4AA.toInt(), Ui.dpf(c, 2f)) }, FrameLayout.LayoutParams(Ui.dp(c, 40f), Ui.dp(c, 4f), Gravity.CENTER))
+			setOnTouchListener { _, ev ->
+				if (ev.actionMasked == android.view.MotionEvent.ACTION_MOVE && notePlace == Store.PLACE_BOTTOM) {
+					val loc = IntArray(2); root.getLocationOnScreen(loc)
+					val topBar = if (barsShown) topWrap.height else 0
+					val botBar = if (barsShown) bottomBar.height else 0
+					val avail = maxOf(1, root.height - topBar - botBar)
+					val dockH = (root.height - botBar) - (ev.rawY - loc[1])
+					Store.setDockBottomHeight(c, (dockH / avail.toFloat()).coerceIn(0.28f, 0.7f))
+					placeNotebookPane()
+				}
+				true
+			}
+		}
+		col.addView(noteBottomGrip, Ui.lp(Ui.MATCH, Ui.dp(c, 14f)))
 		col.addView(noteHead, Ui.lp(Ui.MATCH, Ui.WRAP))
 		col.addView(Ui.line(c))
 		col.addView(notePages, Ui.lp(Ui.MATCH, 0, 1f))
@@ -4288,7 +4324,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		root.addView(noteBox, FrameLayout.LayoutParams(Ui.dp(c, 320f), Ui.MATCH, Gravity.END))
 	}
 
-	/** Puts the notebook beside the book (docked) or over it (floating), between the top and bottom bars. */
+	/** Puts the notebook over the book (floating), beside it (docked right), or below it (docked bottom), between the top and bottom bars. Docked modes reflow the book area; they never cover it. */
 	private fun placeNotebookPane() {
 		if (!::noteBox.isInitialized || root.width <= 0 || root.height <= 0) return
 		val open = noteBox.visibility == View.VISIBLE
@@ -4297,18 +4333,34 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		val lp = noteBox.layoutParams as FrameLayout.LayoutParams
 		val mlp = mainPages.layoutParams as FrameLayout.LayoutParams
 		var right = if (panel.visibility == View.VISIBLE && isWide()) panel.layoutParams.width else 0
-		if (open && !noteFloat) {
-			if (panel.visibility == View.VISIBLE) { panel.visibility = View.GONE; hideKeyboard(); right = 0 }
-			val w = (root.width * Store.notebookWidth(this)).toInt()
-			if (lp.width != w || lp.topMargin != top || lp.bottomMargin != bottom || lp.gravity != Gravity.END || lp.height != Ui.MATCH) {
-				lp.width = w; lp.height = Ui.MATCH; lp.gravity = Gravity.END; lp.topMargin = top; lp.bottomMargin = bottom
-				noteBox.layoutParams = lp
+		var bookBottom = 0
+		when {
+			open && notePlace == Store.PLACE_BOTTOM -> {
+				val avail = maxOf(1, root.height - top - bottom)
+				val h = (avail * Store.dockBottomHeight(this)).toInt()
+				if (lp.width != root.width || lp.height != h || lp.gravity != Gravity.BOTTOM || lp.topMargin != 0 || lp.bottomMargin != bottom) {
+					lp.width = root.width; lp.height = h; lp.gravity = Gravity.BOTTOM; lp.topMargin = 0; lp.bottomMargin = bottom
+					noteBox.layoutParams = lp
+				}
+				noteBox.translationX = 0f; noteBox.translationY = 0f
+				bookBottom = h
+				noteGrip.visibility = View.GONE
+				noteBottomGrip.visibility = View.VISIBLE
+				noteResize.visibility = View.GONE
 			}
-			noteBox.translationX = 0f; noteBox.translationY = 0f
-			right = maxOf(right, w)
-			noteGrip.visibility = View.VISIBLE
-			noteResize.visibility = View.GONE
-		} else if (open) {
+			open && !noteFloat -> {
+				val w = (root.width * Store.notebookWidth(this)).toInt()
+				if (lp.width != w || lp.topMargin != top || lp.bottomMargin != bottom || lp.gravity != Gravity.END || lp.height != Ui.MATCH) {
+					lp.width = w; lp.height = Ui.MATCH; lp.gravity = Gravity.END; lp.topMargin = top; lp.bottomMargin = bottom
+					noteBox.layoutParams = lp
+				}
+				noteBox.translationX = 0f; noteBox.translationY = 0f
+				right = maxOf(right, w)
+				noteGrip.visibility = View.VISIBLE
+				noteBottomGrip.visibility = View.GONE
+				noteResize.visibility = View.GONE
+			}
+			open -> {
 			val w = minOf(root.width, maxOf(Ui.dp(this, 260f), (root.width * Store.floatWidth(this)).toInt())); val h = minOf(root.height, maxOf(Ui.dp(this, 200f), (root.height * Store.floatHeight(this)).toInt()))
 			if (lp.width != w || lp.height != h || lp.gravity != (Gravity.TOP or Gravity.START) || lp.topMargin != 0) {
 				lp.width = w; lp.height = h; lp.gravity = Gravity.TOP or Gravity.START; lp.topMargin = 0; lp.bottomMargin = 0
@@ -4319,10 +4371,12 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			floatX = floatX.coerceIn(edge, maxOf(edge, root.width - w.toFloat() - edge)); floatY = floatY.coerceIn(edge, maxOf(edge, root.height - h.toFloat() - edge))
 			noteBox.translationX = floatX; noteBox.translationY = floatY
 			noteGrip.visibility = View.GONE
+			noteBottomGrip.visibility = View.GONE
 			noteResize.visibility = View.VISIBLE
+			}
 		}
 		if (barsShown && slider.vertical && (panel.visibility != View.VISIBLE || isWide())) right += Ui.dp(this, 44f)
-		if (mlp.rightMargin != right) { mlp.rightMargin = right; mainPages.layoutParams = mlp }
+		if (mlp.rightMargin != right || mlp.bottomMargin != bookBottom) { mlp.rightMargin = right; mlp.bottomMargin = bookBottom; mainPages.layoutParams = mlp }
 		if (slider.vertical) sliderMargins()
 		// Where the notebook's pages are on the reader screen (their own lift for the keyboard not counted).
 		if (open) {
@@ -4364,18 +4418,15 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 
 	/**
 	 * The book bar never swaps: the notebook's only bar is inside the pane header.
-	 * Refreshes the switcher chip, the conditional hide button, and the lower-bar pager.
-	 * The hide button shows only where touch-to-hide cannot work — a docked pane,
-	 * or a floating pane with auto-hide off (Settings → Notebooks).
+	 * Refreshes the switcher chip and the lower-bar pager. The ⌄ hide button
+	 * shows only when docked — a floating notebook hides when the main PDF is
+	 * touched (auto-hide), the dock tile toggles it, and × closes it.
 	 */
 	private fun updateNotebookBar() {
 		if (!::nbChipName.isInitialized) return
 		if (::bookTop.isInitialized) bookTop.visibility = View.VISIBLE
 		nbChipName.text = noteNb?.name ?: "Notebook"
-		if (::nbHideBtn.isInitialized) {
-			nbHideBtn.visibility = if (!noteFloat || !Store.notebookAutoHide(this)) View.VISIBLE else View.GONE
-			nbHideBtn.contentDescription = if (!noteFloat) "Hide notebook pane" else "Hide notebook"
-		}
+		if (::nbHideBtn.isInitialized) nbHideBtn.visibility = if (!noteFloat) View.VISIBLE else View.GONE
 		updateNotebookFoot()
 	}
 
@@ -4425,25 +4476,64 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			if (e != null && d.opened) saveDoc(d, force = true) { err -> if (err != null) toast("Notebook not saved: $err") }
 		}
 	}
+	/** Dock tile toggles the notebook in either mode: closed → open, open → hide. */
 	private fun toggleNotebook() { if (notesOpen()) hideNotebook() else openNotebook(null) }
+
+	/** The notebook mapped to [b]: by key, then by name (the key changes when the PDF is saved), then by book notebook records. */
+	private fun notebookForBook(b: Book): Store.Notebook? {
+		val id = Store.notebookFor(this, b.key) ?: Store.notebookFor(this, b.name)
+			?: Store.notebooks(this).firstOrNull { !it.subject && it.bookKey.isNotBlank() && it.bookKey.substringBeforeLast('|') == b.name }?.id
+		return id?.let { x -> Store.notebooks(this).firstOrNull { it.id == x } }
+	}
+
+	/** Notebooks linked to [b]: its book notebooks, the mapped one, and a subject notebook for [b]'s subject. */
+	private fun candidateNotebooksForBook(b: Book, mapped: Store.Notebook?): List<Store.Notebook> {
+		val subj = Shelf.subjectOf(b, Store.subjects(this)).let { if (it == Shelf.OTHER) "" else it }
+		return Store.notebooks(this).filter { nb ->
+			nb.id == mapped?.id ||
+				(!nb.subject && nb.bookKey.isNotBlank() && (nb.bookKey == b.key || nb.bookKey.substringBeforeLast('|') == b.name)) ||
+				(nb.subject && subj.isNotEmpty() && nb.folder.ifBlank { nb.name }.equals(subj, true))
+		}
+	}
+
+	/** Whether [nb] is a sensible target for pieces from [b]: the mapped notebook, a book notebook of this book, or this book's subject notebook. */
+	private fun notebookAppropriateFor(nb: Store.Notebook, b: Book, mapped: Store.Notebook?): Boolean {
+		if (mapped != null && nb.id == mapped.id) return true
+		if (!nb.subject) return nb.bookKey.isNotBlank() && (nb.bookKey == b.key || nb.bookKey.substringBeforeLast('|') == b.name)
+		val subj = Shelf.subjectOf(b, Store.subjects(this)).let { if (it == Shelf.OTHER) "" else it }
+		val folder = nb.folder.ifBlank { nb.name }
+		return subj.isNotEmpty() && folder.equals(subj, true)
+	}
 
 	/** Opens the notebook of the book on screen (asks which one the first time). */
 	private fun openNotebook(then: (() -> Unit)?) {
 		val d = bookDoc() ?: run { toast("Open a PDF first"); return }
 		val b = d.book ?: return
-		// The key ("name|size") changes whenever the PDF is saved, so also find the notebook by the book's name.
-		val id = Store.notebookFor(this, b.key) ?: Store.notebookFor(this, b.name)
-			?: Store.notebooks(this).firstOrNull { !it.subject && it.bookKey.substringBeforeLast('|') == b.name }?.id
-		val nb = id?.let { x -> Store.notebooks(this).firstOrNull { it.id == x } }
+		val nb = notebookForBook(b)
 		if (nb != null) {
 			val existing = try { Notebooks.file(this, nb.id) } catch (t: Throwable) { toast("Could not locate this notebook: ${t.message}"); return }
 			if (!existing.isFile || existing.length() <= 0L) { toast("This notebook file is missing or empty. Margin did not create a replacement."); return }
+			// Legacy notebooks were auto-named with the long book filename; shorten once.
+			if (!nb.subject && nb.name == Files.prettyName(b.name)) { nb.name = uniqueNotebookName(); Store.putNotebook(this, nb) }
 			showNotebook(nb, then)
 		} else chooseNotebook(b, then)
 	}
 
+	/**
+	 * Short, stable, unique default name for a book notebook: "Notebook", "Notebook 2", …
+	 * The long book filename belongs in the picker subtitle ("For …"), not in the
+	 * notebook's own name — positional "Book 1/Book 2" labels renumbered on delete
+	 * and crowded the pane header. Suffixes are never reused/renumbered.
+	 */
+	private fun uniqueNotebookName(): String {
+		val names = Store.notebooks(this).filter { !it.subject }.map { it.name }.toSet()
+		if ("Notebook" !in names) return "Notebook"
+		var n = 2; while ("Notebook $n" in names) n++
+		return "Notebook $n"
+	}
+
 	/** The notebook picker: one rounded card, the current notebook checked, creation by book or subject. */
-	private fun chooseNotebook(b: Book, then: (() -> Unit)?) {
+	private fun chooseNotebook(b: Book, then: (() -> Unit)?, forSend: Boolean = false) {
 		val c = this
 		val bookName = Files.prettyName(b.name)
 		val subject = Shelf.subjectOf(b, Store.subjects(c)).let { if (it == Shelf.OTHER) "" else it }
@@ -4454,13 +4544,14 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		// so new notebooks can be numbered together without changing their stable IDs.
 		stored.filter { !it.subject && it.bookKey.isBlank() && it.name.equals(bookName, ignoreCase = true) }.forEach { it.bookKey = b.key; Store.putNotebook(c, it) }
 		stored.firstOrNull { it.id == mapped && it.bookKey.isBlank() }?.let { it.bookKey = b.key; Store.putNotebook(c, it) }
+		// Migrate legacy auto-names (the long book filename) to short stable names.
+		Store.notebooks(c).filter { !it.subject && mine(it.bookKey) && it.name == bookName }.forEach { it.name = uniqueNotebookName(); Store.putNotebook(c, it) }
 		val all = Store.notebooks(c).filter { nb ->
 			try { val f = Notebooks.file(c, nb.id); f.isFile && f.length() > 0L } catch (_: Throwable) { false }
 		}.filter { mine(it.bookKey) || it.subject || it.bookKey.isBlank() }
-		val bookNbs = all.filter { !it.subject && (mine(it.bookKey) || it.id == mapped) }
 		fun use(nb: Store.Notebook) { if (!nb.subject) nb.bookKey = b.key; Store.putNotebook(c, nb); Store.setNotebookFor(c, b.key, nb.id); Store.setNotebookFor(c, b.name, nb.id); showNotebook(nb, then) }
 		fun make(name: String, subj: Boolean, folderName: String = if (subj) name else "") {
-			val nb = Store.Notebook(Notebooks.newId(), name.ifBlank { "Notebook" }, subj, folder = folderName, bookKey = if (subj) "" else b.key)
+			val nb = Store.Notebook(Notebooks.newId(), if (subj) name.ifBlank { "Notebook" } else uniqueNotebookName(), subj, folder = folderName, bookKey = if (subj) "" else b.key)
 			Store.putNotebook(c, nb)
 			try { Notebooks.create(c, nb.id, Store.paper(c)) } catch (t: Throwable) { Store.setNotebooks(c, Store.notebooks(c).filter { it.id != nb.id }); toast("Could not make the notebook: " + (t.message ?: t)); return }
 			use(Store.notebooks(c).firstOrNull { it.id == nb.id } ?: nb)
@@ -4495,17 +4586,10 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 				addView(Ui.text(c, label, 14.5f, Ui.INK, Ui.SANS_MEDIUM), Ui.lp(0, Ui.WRAP, 1f))
 			}, Ui.lp(Ui.MATCH, Ui.WRAP).apply { bottomMargin = Ui.dp(c, 8f) })
 		}
-		val sameBookCount = bookNbs.size
 		all.forEach { nb ->
-			val index = bookNbs.indexOfFirst { it.id == nb.id }
-			val label = when {
-				nb.subject -> nb.name
-				mine(nb.bookKey) && sameBookCount > 1 -> bookName + " " + (index + 1)
-				mine(nb.bookKey) -> bookName
-				else -> nb.name
-			}
+			val label = nb.name
 			val selected = nb.id == (mapped ?: noteNb?.id)
-			val sub = if (selected) "Current notebook" else if (nb.subject) "Subject notebook · shared" else "For " + bookName
+			val sub = if (selected) (if (forSend) "Suggested for this book" else "Current notebook") else if (nb.subject) "Subject notebook · shared" else "For " + bookName
 			rows.addView(LinearLayout(c).apply {
 				orientation = LinearLayout.HORIZONTAL
 				gravity = Gravity.CENTER_VERTICAL
@@ -4585,7 +4669,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			return
 		}
 		shutNotebook {
-			val f = Notebooks.file(this, nb.id)
+			val f = try { Notebooks.file(this, nb.id) } catch (t: Throwable) { toast("Could not locate this notebook: ${t.message}"); return@shutNotebook }
 			if (!f.isFile || f.length() <= 0L) { toast("Notebook file is missing or empty; it was not replaced"); return@shutNotebook }
 			val u = Uri.fromFile(f)
 			val d = Doc(u)
@@ -4594,12 +4678,13 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			d.book = Book(f.name + "|" + f.length(), u.toString(), f.name, f.length(), page = nb.page)
 			noteDoc = d
 			noteNb = nb
-			nbChipName.text = nb.name
+			if (::nbChipName.isInitialized) nbChipName.text = nb.name
 			val e = PdfEngine(applicationContext)
 			d.engine = e
 			showNotebookPane()
 			e.open(u) { r ->
 				if (d.engine !== e) return@open
+				if (destroying || isFinishing) return@open
 				if (!r.ok) { toast("Could not open the notebook: " + (r.error ?: "")); closeNotebook(); return@open }
 				d.opened = true
 				val b = d.book ?: return@open
@@ -4680,10 +4765,19 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		}
 	}
 
+	/** Applies a placement from the menu or Settings sync and persists it — one pref, no session-only state. */
+	private fun applyNotebookPlacement(v: Int) {
+		notePlace = v; defaultNotePlace = v
+		Store.setNotebookPlacement(this, v)
+		placeNotebookPane(); updateNotebookBar()
+		toast(when (v) { Store.PLACE_BOTTOM -> "Docked below the book"; Store.PLACE_RIGHT -> "Docked beside the book"; else -> "Floating over the book" })
+	}
+
 	/**
 	 * Deliberately short: notebooks autosave continuously (no Save/close or Export
-	 * copy), and opening mode, storage folder and direct typing live in Settings.
-	 * Layout/Panel stay in the book bar, which never swaps away — at any width.
+	 * copy), and storage folder/direct typing live in Settings. Docking options
+	 * write the same placement pref as Settings. Layout/Panel stay in the book
+	 * bar, which never swaps away — at any width.
 	 */
 	private fun notebookMenu(anchor: View) {
 		val nb = noteNb ?: return
@@ -4693,7 +4787,10 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		m.menu.add(0, 2, 2, "Delete this page")
 		m.menu.add(0, 6, 3, "Share PDF")
 		m.menu.add(0, 16, 4, "Search in notebook")
-		m.menu.add(0, 13, 5, "Notebook settings")
+		m.menu.add(0, 17, 5, if (notePlace == Store.PLACE_RIGHT) "✓ Dock right" else "Dock right")
+		m.menu.add(0, 18, 6, if (notePlace == Store.PLACE_BOTTOM) "✓ Dock below" else "Dock below")
+		m.menu.add(0, 19, 7, if (notePlace == Store.PLACE_FLOAT) "✓ Float over book" else "Float over book")
+		m.menu.add(0, 13, 8, "Notebook settings")
 		m.setOnMenuItemClickListener { item ->
 			when (item.itemId) {
 				2 -> deleteNotebookPage()
@@ -4702,6 +4799,9 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 				12 -> deleteNotebook(nb)
 				13 -> startActivity(Intent(this, SettingsActivity::class.java).putExtra("notebook_section", true))
 				16 -> togglePanel(P_SEARCH)
+				17 -> applyNotebookPlacement(Store.PLACE_RIGHT)
+				18 -> applyNotebookPlacement(Store.PLACE_BOTTOM)
+				19 -> applyNotebookPlacement(Store.PLACE_FLOAT)
 			}
 			true
 		}
@@ -4749,19 +4849,29 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			.setNegativeButton("Cancel", null).show()
 	}
 
-	/** Save and close MuPDF before changing the actual PDF filename; then reopen the same ID. */
+	/**
+	 * Save and close MuPDF before changing the actual PDF filename; then reopen
+	 * the same ID — but only if it was the open notebook. Renaming from the
+	 * picker must not switch notebooks or pop one open, and the async result
+	 * must never touch views if the activity has moved on meanwhile.
+	 */
 	private fun renameNotebook(nb: Store.Notebook, newName: String) {
+		val wasOpen = noteNb?.id == nb.id
 		shutNotebook {
 			Thread {
 				var err: String? = null
 				try { Notebooks.rename(applicationContext, nb.id, newName); Notebooks.queueClosedSnapshot(applicationContext,nb.id) }
 				catch (t: Throwable) { err = t.message ?: t.toString() }
 				main.post {
-					if (err != null) toast("Could not rename notebook: $err")
-					else toast("Notebook renamed")
-					nbChipName.text = nb.name
-					if (notesActive) titleView.text = nb.name
-					showNotebook(nb)
+					if (!destroying && !isFinishing) {
+						if (err != null) toast("Could not rename notebook: $err")
+						else toast("Notebook renamed")
+						val fresh = Store.notebooks(this).firstOrNull { it.id == nb.id }
+						if (fresh != null && ::nbChipName.isInitialized) nbChipName.text = fresh.name
+						if (notesActive && fresh != null) titleView.text = fresh.name
+						if (wasOpen) showNotebook(fresh ?: nb)
+						else updateNotebookBar()
+					}
 				}
 			}.start()
 		}
@@ -4878,10 +4988,39 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	 * Puts a piece from the book into the notebook: [text] (an excerpt) or [pic] (a picture), with a
 	 * link back to page [page] (place [rect]) of the book. [at]: where it was dropped (screen), or null.
 	 */
-	private fun sendToNotebook(text: String, pic: Bitmap?, page: Int, rect: RectF?, at: Pair<Float, Float>? = null) {
+	private fun sendToNotebook(text: String, pic: Bitmap?, page: Int, rect: RectF?, at: Pair<Float, Float>? = null, forceTargetId: String? = null) {
 		val src = bookDoc() ?: return
 		val b = src.book ?: return
-		if (!notesOpen() || noteDoc?.opened != true) { openNotebook { sendToNotebook(text, pic, page, rect, null) }; return }
+		// Target resolution for a tap (at == null). An explicit drop onto the pane
+		// (at != null) is itself the choice and never asks. A tap goes to the
+		// notebook mapped to this book — or to the open pane if that notebook
+		// belongs to this book/subject — without interrupting the flow; the
+		// undo bar then names where it went ("Added to Notebook 2"). Ask via
+		// the picker only when there is no default, or the open pane is a
+		// different notebook than the mapped one.
+		if (at == null && forceTargetId == null) {
+			val mapped = notebookForBook(b)
+			val openNb = noteNb?.takeIf { notesOpen() && noteDoc?.opened == true }
+			// Two or more notebooks linked to this book: always give the choice
+			// (the mapped one is preselected, so confirming is still one tap).
+			if (candidateNotebooksForBook(b, mapped).size >= 2) {
+				chooseNotebook(b, { sendToNotebook(text, pic, page, rect, null, noteNb?.id ?: mapped?.id) }, true); return
+			}
+			val appropriate = openNb != null && notebookAppropriateFor(openNb, b, mapped)
+			if (!appropriate) {
+				if (mapped != null && openNb == null) {
+					openNotebook { sendToNotebook(text, pic, page, rect, null, mapped.id) }; return
+				}
+				chooseNotebook(b, { sendToNotebook(text, pic, page, rect, null, noteNb?.id ?: mapped?.id) }, true); return
+			}
+		}
+		if (!notesOpen() || noteDoc?.opened != true) {
+			if (forceTargetId != null) {
+				val target = Store.notebooks(this).firstOrNull { it.id == forceTargetId }
+				if (target != null) { showNotebook(target) { sendToNotebook(text, pic, page, rect, null, forceTargetId) }; return }
+			}
+			openNotebook { sendToNotebook(text, pic, page, rect, null, forceTargetId) }; return
+		}
 		val d = noteDoc ?: return
 		val e = d.engine ?: return
 		val nb = noteNb ?: return
@@ -4893,7 +5032,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		val dropped = at?.let { notePages.pointAtScreen(it.first, it.second) }?.let { (p, x, y) -> Triple(p, x.coerceIn(20f, Notebooks.W - 120f), y.coerceIn(20f, Notebooks.H - 40f)) }
 		if (dropped == null) {
 			nextPlace(est) { pl ->
-				if (pl.first < 0) changeNotebookPages(after = e.pageCount - 1) { sendToNotebook(text, pic, page, rect, null) }
+				if (pl.first < 0) changeNotebookPages(after = e.pageCount - 1) { sendToNotebook(text, pic, page, rect, null, forceTargetId) }
 				else putInNotebook(d, e, nb, b, text, pic, page, rect, pl, label, ex, w)
 			}
 			return
@@ -4905,7 +5044,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		place: Triple<Int, Float, Float>, label: String, ex: PdfEngine.Extras, w: Float) {
 		val (np, x, y) = place
 		fun done(list: List<PdfEngine.Annot>?, id: Int) {
-			edited(d, np, list, "Added to the notebook", { nid -> if (nid != 0) notePages.goToPage(np, ((y - 40f) / Notebooks.H).coerceIn(0f, 0.9f)) }, id)
+			edited(d, np, list, "Added to " + nb.name, { nid -> if (nid != 0) notePages.goToPage(np, ((y - 40f) / Notebooks.H).coerceIn(0f, 0.9f)) }, id)
 			if (list != null && rect != null) {
 				Store.addMark(this, b.name, Store.Mark(page, rect, nb.id, np, y))
 				loadMarks()

@@ -1146,18 +1146,21 @@ class PageScrollView(ctx: Context) : View(ctx) {
 			for (an in ls) {
 				if (an.hidden || an.obj != null) continue
 				val sel = sa != null && sa.first == p && sa.second.id == an.id
-				if (sel && dragging == 6) continue // the icon is following the finger; the arrow snaps after
 				val ar = (if (sel) editArrow ?: an.arrow else an.arrow) ?: continue
+				// While the note itself is dragged, its (unanchored) arrow travels with it, live.
+				if (sel && dragging == 6 && ar.anchored) continue
+				val ox = if (sel && dragging == 6) moveDx else 0f
+				val oy = if (sel && dragging == 6) moveDy else 0f
 				val pts = arrowPts(an, ar)
 				if (pts.size < 2) continue
 				path.reset()
-				path.moveTo(psx(p, pts[0][0]), psy(p, pts[0][1]))
-				for (k in 1 until pts.size) path.lineTo(psx(p, pts[k][0]), psy(p, pts[k][1]))
+				path.moveTo(psx(p, pts[0][0]) + ox, psy(p, pts[0][1]) + oy)
+				for (k in 1 until pts.size) path.lineTo(psx(p, pts[k][0]) + ox, psy(p, pts[k][1]) + oy)
 				arrowPaint.color = an.color or 0xFF000000.toInt()
 				canvas.drawPath(path, arrowPaint)
 				// Arrowhead at the target, along the last stretch.
 				val e = pts[pts.size - 2]; val t = pts[pts.size - 1]
-				val x1 = psx(p, e[0]); val y1 = psy(p, e[1]); val x2 = psx(p, t[0]); val y2 = psy(p, t[1])
+				val x1 = psx(p, e[0]) + ox; val y1 = psy(p, e[1]) + oy; val x2 = psx(p, t[0]) + ox; val y2 = psy(p, t[1]) + oy
 				val ang = Math.atan2((y2 - y1).toDouble(), (x2 - x1).toDouble())
 				val len = Ui.dpf(context, 10f); val half = 0.46
 				val head = Path()
@@ -1189,9 +1192,10 @@ class PageScrollView(ctx: Context) : View(ctx) {
 			val p = sa.first
 			val o = editObj ?: sa.second.obj
 			// Live: the object itself follows the finger (dragged picture), or is drawn anew while changed.
-			if (dragging == 6 || dragging in 8..9 || dragging == 11) {
-				val orig = annotScreenRect(p, sa.second, true)
-				canvas.drawRect(orig, coverPaint)
+			if (dragging == 6 || dragging in 8..9 || dragging == 11 || dragging == 15 || dragging == 16) {
+				// Opaque paper cover over the whole old appearance (arrow included): no static shadow behind the drag.
+				coverPaint.color = (paperPaint.color and 0x00FFFFFF) or 0xFF000000.toInt()
+				canvas.drawRect(coverScreenRect(p, sa.second), coverPaint)
 			}
 			if (dragging == 6) {
 				val shot = dragShot
@@ -1208,6 +1212,18 @@ class PageScrollView(ctx: Context) : View(ctx) {
 				canvas.translate((pr[p * 4] - cr[p * 4] * ps[p] - offX) * zoom, (pr[p * 4 + 1] - cr[p * 4 + 1] * ps[p] - offY) * zoom)
 				canvas.scale(k, k)
 				Art.draw(canvas, o)
+				canvas.restore()
+			} else if (o != null && (dragging == 15 || dragging == 16)) {
+				// Live arrow preview on the text box while its elbow/target is dragged.
+				val ea = editArrow
+				val oo = if (ea == null) o else o.copy().apply {
+					arrowMode = ea.mode; tipX = ea.tx; tipY = ea.ty; elbowX = ea.ex; elbowY = ea.ey; arrowAnchored = ea.anchored
+				}
+				canvas.save()
+				val k = scaleOf(p)
+				canvas.translate((pr[p * 4] - cr[p * 4] * ps[p] - offX) * zoom, (pr[p * 4 + 1] - cr[p * 4 + 1] * ps[p] - offY) * zoom)
+				canvas.scale(k, k)
+				Art.draw(canvas, oo)
 				canvas.restore()
 			}
 			val r = if (o != null) RectF(psx(p, o.box.left), psy(p, o.box.top), psx(p, o.box.right), psy(p, o.box.bottom))
@@ -1376,7 +1392,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 	private fun drawGhost(canvas: Canvas) {
 		val p = ghostPage
 		if (p < 0 || p >= n) return
-		coverPaint.color = (paperPaint.color and 0x00FFFFFF) or 0xD8000000.toInt()
+		coverPaint.color = (paperPaint.color and 0x00FFFFFF) or 0xFF000000.toInt()
 		canvas.drawRect(psx(p, ghostCover.left), psy(p, ghostCover.top), psx(p, ghostCover.right), psy(p, ghostCover.bottom), coverPaint)
 		val shot = ghostShot
 		val o = ghostObj
@@ -1427,7 +1443,11 @@ class PageScrollView(ctx: Context) : View(ctx) {
 		}
 		val sa = selectedAnnot ?: return null
 		if (sa.first >= n) return null
-		return annotScreenRect(sa.first, sa.second).apply { offset(screenDx, screenDy) }
+		val r = annotScreenRect(sa.first, sa.second)
+		// Include the arrow (the one being dragged, if any) so the popover anchors outside the whole arrow.
+		val ar = (if (dragging == 15 || dragging == 16) editArrow else null) ?: arrowOf(sa.second)
+		if (ar != null) arrowScreenRect(sa.first, sa.second, ar)?.let { r.union(it) }
+		return r.apply { offset(screenDx, screenDy) }
 	}
 
 	fun selectionText(): String {
@@ -1589,6 +1609,22 @@ class PageScrollView(ctx: Context) : View(ctx) {
 			pts.add(floatArrayOf(v * v * s[0] + 2 * v * u * e[0] + u * u * t[0], v * v * s[1] + 2 * v * u * e[1] + u * u * t[1]))
 		}
 		return pts
+	}
+
+	/** Screen rect of an arrow plus its host: popovers anchor outside it, drag covers/shots include it. */
+	private fun arrowScreenRect(p: Int, an: PdfEngine.Annot, ar: PdfEngine.ArrowVal): RectF? {
+		val r = RectF(Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE)
+		for (pt in arrowPts(an, ar)) r.union(psx(p, pt[0]), psy(p, pt[1]))
+		val h = hostRectOf(an)
+		r.union(psx(p, h.left), psy(p, h.top)); r.union(psx(p, h.right), psy(p, h.bottom))
+		return if (r.left <= r.right) r else null
+	}
+
+	/** The whole screen rect to cover or cut out for an annotation, arrow included (no static shadow left behind). */
+	private fun coverScreenRect(p: Int, an: PdfEngine.Annot): RectF {
+		val r = annotScreenRect(p, an, true)
+		arrowOf(an)?.let { ar -> arrowScreenRect(p, an, ar)?.let { r.union(it) } }
+		return r
 	}
 
 	/** The note under page point (x, y): sticky notes first, then highlights, then pen strokes. */
@@ -1901,7 +1937,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 				if (r.contains(ev.x, ev.y)) {
 					dragging = 6; moveDx = 0f; moveDy = 0f
 					// Cut the object out of the screen so it can follow the finger.
-					val whole = annotScreenRect(p, sa.second, true)
+					val whole = coverScreenRect(p, sa.second)
 					dragShotRect = whole
 					dragShot?.recycle(); dragShot = shot(whole)
 					return true
@@ -2011,6 +2047,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 					ar.ex = pushed[0]; ar.ey = pushed[1]
 					if (ar.mode == 0) ar.mode = 1 // pulling the elbow off a straight arrow bends it (elbow first)
 				} else { ar.tx = pushed[0]; ar.ty = pushed[1] }
+				listener?.onSelectionChanged() // keep the popover anchored outside the growing arrow
 			}
 			8 -> {
 				val sa = selectedAnnot ?: return
@@ -2107,7 +2144,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 			11 -> {
 				val sa = selectedAnnot
 				if (sa != null && (Math.abs(resizeTo.width() - resizeFrom.width()) > 0.5f || Math.abs(resizeTo.height() - resizeFrom.height()) > 0.5f)) {
-					val cover = toPts(sa.first, annotScreenRect(sa.first, sa.second, true))
+					val cover = toPts(sa.first, coverScreenRect(sa.first, sa.second))
 					startGhost(sa.first, cover, RectF(resizeTo), dragShot, null)
 					dragShot = null
 					listener?.onResize(sa.first, sa.second.id, RectF(resizeFrom), RectF(resizeTo))
@@ -2118,7 +2155,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 				val slop = Ui.dpf(context, 6f)
 				if (sa != null && (Math.abs(moveDx) > slop || Math.abs(moveDy) > slop)) {
 					val s = scaleOf(sa.first)
-					val cover = toPts(sa.first, annotScreenRect(sa.first, sa.second, true))
+					val cover = toPts(sa.first, coverScreenRect(sa.first, sa.second))
 					val dest = RectF(dragShotRect); dest.offset(moveDx, moveDy)
 					startGhost(sa.first, cover, toPts(sa.first, dest), dragShot, null)
 					dragShot = null
@@ -2129,13 +2166,22 @@ class PageScrollView(ctx: Context) : View(ctx) {
 			15, 16 -> {
 				val sa = selectedAnnot
 				val ar = editArrow
-				if (sa != null && ar != null) listener?.onArrowChange(sa.first, sa.second.id, ar.copy())
+				if (sa != null && ar != null) {
+					// Cover the old saved arrow (opaque) and ghost the new one until the page redraws.
+					sa.second.obj?.let { oo ->
+						val co = oo.copy().apply {
+							arrowMode = ar.mode; tipX = ar.tx; tipY = ar.ty; elbowX = ar.ex; elbowY = ar.ey; arrowAnchored = ar.anchored
+						}
+						startGhost(sa.first, toPts(sa.first, coverScreenRect(sa.first, sa.second)), RectF(), null, co)
+					}
+					listener?.onArrowChange(sa.first, sa.second.id, ar.copy())
+				}
 			}
 			8, 9 -> {
 				val sa = selectedAnnot
 				val o = editObj
 				if (sa != null && o != null) {
-					val cover = toPts(sa.first, annotScreenRect(sa.first, sa.second, true))
+					val cover = toPts(sa.first, coverScreenRect(sa.first, sa.second))
 					if (d == 9) { startGhost(sa.first, cover, RectF(o.box), dragShot, null); dragShot = null }
 					else startGhost(sa.first, cover, RectF(), null, o.copy())
 					listener?.onObjChange(sa.first, sa.second.id, o)

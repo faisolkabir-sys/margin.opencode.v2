@@ -10,7 +10,7 @@ The approved feature backlog and implementation order are maintained in [DEVELOP
 
 **Combined development preview:** All eleven roadmap workstreams have first-pass source changes. This is an uncompiled development snapshot, not a release build. See [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). Callout creation remains hidden until its redesigned interaction is tested; existing Callout annotations and legacy designs remain supported in the source.
 
-**Notebook:** Opens as a movable floating popup by default. Touching the main PDF hides it without closing the notebook; tap Notebook to reopen at the same position. The notebook's one bar lives inside its pane (switcher chip · conditional hide · ⋯); the book bar never changes. Settings → Notebooks holds the opening mode (Floating/Docked), auto-hide (a ⌄ hide button appears when it is off, and always when docked), direct typing, paper, and the shared-storage folder for synced copies.
+**Notebook:** Opens as a movable floating popup by default. Touching the main PDF hides it without closing the notebook; tap Notebook to reopen at the same position. The notebook's one bar lives inside its pane (switcher chip · close × · ⋯); the book bar never changes. Settings → Notebooks holds the opening mode (Floating / Docked right / Docked below), auto-hide, direct typing, paper, and the shared-storage folder for synced copies; the notebook ⋯ menu offers the same three placements.
 
 **New actions:** More → Gesture select, Open floating PDF viewer. Layout → Select pages to crop / Even crop margins. The secondary popup viewer is read-only; Open tab transfers it to the normal annotation-capable reader.
 
@@ -43,7 +43,7 @@ so updates install over the old app and keep its data.
 - Saved into the PDF itself (only the changes are appended). Settings → Saving: automatic for files up to 80 MB.
 
 ## Version 1.0 — Study notebooks
-- Notebook beside the book (dock bar → Notebook): floating (drag its header, resize from the corner grip) or docked at the side (drag its grip) — chosen in Settings → Notebooks. One bar inside the pane: the chip switches notebook, ⌄ hides it (only shown where touching the PDF cannot), ⋯ opens its menu. Tap a side to make it the active one; every tool works in the notebook.
+- Notebook beside the book (dock bar → Notebook): floating (drag its header, resize from the corner grip), docked at the side (drag its grip), or docked below the book (drag the top grip; handy in portrait/phone, where the PDF keeps its full width) — chosen in the pane's ⋯ menu or Settings → Notebooks. One bar inside the pane: the chip switches notebook, ⌄ hides a docked notebook, × closes it, ⋯ opens its menu; touching the main PDF hides a floating notebook (auto-hide). The Contents/Notes panel opens in front of a docked notebook without hiding it. Tap a side to make it the active one; every tool works in the notebook.
 - One notebook per book, or one per subject shared by several books — chosen the first time, changeable later from the pane's chip.
 - Selected text, a highlight or a Capture → To notebook: tap it (goes under what is there) or drag it onto the notebook (goes where you let go). Each piece keeps a "↩ Book · p.42" label that opens its place; the book shows a small corner mark that opens the notebook there.
 - Highlighter: a line down the margin highlights the lines beside it (Settings → Notebooks).

@@ -498,7 +498,7 @@ class LibraryActivity : Activity() {
 	private fun notebooksIn(subject: String) = Store.notebooks(this).filter { nbFolder(it).equals(subject, true) }.sortedBy { it.name.lowercase() }
 
 	private fun notebookRow(nb: Store.Notebook): View =
-		row(this, R.drawable.ic_notebook, (if (nb.subject) "Subject notebook · " else "Notebook · ") + nb.name) { openNotebook(nb) }
+		row(this, R.drawable.ic_notebook, if (nb.subject) "Subject notebook · " + nb.name else nb.name) { openNotebook(nb) }
 
 	/** All notebooks, those written in a subject folder grouped under it. */
 	private fun showNotebooks() {

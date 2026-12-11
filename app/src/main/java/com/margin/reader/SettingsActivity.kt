@@ -62,9 +62,9 @@ class SettingsActivity : Activity() {
 		val c = this
 		val nbc = card()
 		nbc.addView(Ui.text(c, "Default notebook opening mode", 14f))
-		nbc.addView(Sheets.segment(c, arrayOf("Floating popup", "Docked beside PDF"), if (Store.notebookFloating(c)) 0 else 1) { Store.setNotebookFloating(c, it == 0) })
+		nbc.addView(Sheets.segment(c, arrayOf("Floating popup", "Docked right", "Docked below"), Store.notebookPlacement(c)) { Store.setNotebookPlacement(c, it) })
 		nbc.addView(Sheets.switchRow(c, "Hide floating Notebook when touching main PDF", Store.notebookAutoHide(c)) { Store.setNotebookAutoHide(c, it) })
-		nbc.addView(Ui.text(c, "When off, the floating notebook shows a hide button; a docked notebook always shows one.", 12.5f, Ui.MUTED).apply { setPadding(0, 0, 0, Ui.dp(c, 8f)) })
+		nbc.addView(Ui.text(c, "A docked notebook shows a ⌄ hide button; a floating one hides when the main PDF is touched.", 12.5f, Ui.MUTED).apply { setPadding(0, 0, 0, Ui.dp(c, 8f)) })
 		nbc.addView(Sheets.switchRow(c, "Direct typing on blank pages", Store.directTyping(c)) { Store.setDirectTyping(c, it) })
 		nbc.addView(Ui.text(c, "Paper for new notebook pages", 14f).apply { setPadding(0, Ui.dp(c, 8f), 0, Ui.dp(c, 8f)) })
 		nbc.addView(Sheets.segment(c, Notebooks.PAPERS.toTypedArray(), Store.paper(c)) { Store.setPaper(c, it) })
