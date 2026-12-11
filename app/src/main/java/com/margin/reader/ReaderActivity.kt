@@ -4249,13 +4249,13 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		if (!::captureBtn.isInitialized || captureBtnDragging) return
 		val w = root.width; val h = root.height
 		if (w <= 0 || h <= 0) return
-		val size = Ui.dp(this, 56f); val ins = Ui.dp(this, 12f)
+		val size = Ui.dpf(this, 56f); val ins = Ui.dpf(this, 12f)
 		val fx = Store.captureBtnX(this); val fy = Store.captureBtnY(this)
 		var x: Float; var y: Float
 		if (fx.isNaN() || fy.isNaN()) {
-			val sliderW = if (::slider.isInitialized && slider.vertical) Ui.dp(this, 140f) else 0f
-			x = w - sliderW - size - Ui.dp(this, 16f)
-			y = h - bottomBar.height - size - Ui.dp(this, 24f)
+			val sliderW = if (::slider.isInitialized && slider.vertical) Ui.dpf(this, 140f) else 0f
+			x = w - sliderW - size - Ui.dpf(this, 16f)
+			y = h - bottomBar.height - size - Ui.dpf(this, 24f)
 		} else { x = fx * w; y = fy * h }
 		captureBtn.translationX = x.coerceIn(ins, maxOf(ins, w - size - ins))
 		captureBtn.translationY = y.coerceIn(ins, maxOf(ins, h - size - ins))
