@@ -92,6 +92,9 @@ class PdfEngine(private val ctx: Context) {
 	private val queue = PriorityBlockingQueue<Job>()
 	private var notebookLock: java.util.concurrent.Semaphore? = null
 	private var writeFailed = false
+	/** Notebook autosaves are full rewrites; garbage-collecting ones are throttled to these. */
+	private var lastCompactAt = 0L
+	private var sizeAtCompact = -1L
 	private val mutationCount = java.util.concurrent.atomic.AtomicInteger()
 	val pendingEdits: Boolean get() = mutationCount.get() != 0
 	private var closingGracefully = false
@@ -1323,6 +1326,77 @@ class PdfEngine(private val ctx: Context) {
 		nid
 	}
 
+	/**
+	 * Moves an annotation to another page, landing its reference corner at ([newX], [newY]) on that page:
+	 * the annotation is recreated there (pictures, files, link and arrow carried over) and deleted here,
+	 * in one undoable operation. Markup and attachments cannot cross pages.
+	 */
+	fun moveAnnotAcross(fromPage: Int, id: Int, toPage: Int, newX: Float, newY: Float, onDone: (List<Annot>?, Int) -> Unit) = edit(fromPage, "Move to page", onDone) { pgFrom ->
+		if (toPage == fromPage) throw IllegalStateException("same page")
+		val pgTo = load(toPage).page as? PDFPage ?: throw IllegalStateException("no target page")
+		val a = findAnnot(pgFrom, id) ?: throw IllegalStateException("note not found")
+		val r0 = readOne(a) ?: throw IllegalStateException("note not found")
+		fun refOf(an: Annot): RectF {
+			an.obj?.let { return RectF(it.box) }
+			if (an.ink.isNotEmpty()) {
+				val r = RectF(Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE)
+				for (s in an.ink) for (k in 0 until s.size - 1 step 2) r.union(s[k], s[k + 1])
+				if (r.left <= r.right) return r
+			}
+			return RectF(an.rect)
+		}
+		val ref = refOf(r0)
+		val dx = newX - ref.left; val dy = newY - ref.top
+		fun tr(x: Float, y: Float) = com.artifex.mupdf.fitz.Point(x + dx, y + dy)
+		val nid: Int
+		val o = r0.obj
+		if (o != null) {
+			val no = o.copy()
+			no.box.offset(dx, dy)
+			if (no.hasTip && !no.arrowAnchored) { no.tipX += dx; no.tipY += dy }
+			if (!no.elbowX.isNaN()) { no.elbowX += dx; no.elbowY += dy }
+			val na = pgTo.createAnnotation(wantType(no))
+			copyPics(a, na); copyKeys(a, na)
+			nid = writeObj(pgTo, na, no)
+		} else if (a.type == PDFAnnotation.TYPE_TEXT) {
+			val na = pgTo.createAnnotation(PDFAnnotation.TYPE_TEXT)
+			val r = a.rect
+			val s = noteSize(a)
+			val sz = if (s > 20) s.toFloat() else maxOf(r.y1 - r.y0, r.x1 - r.x0)
+			na.setRect(Rect(newX, newY, newX + sz, newY + sz))
+			try { na.setIcon(r0.icon) } catch (_: Throwable) { }
+			na.setColor(rgbFloats(r0.color))
+			writeText(na, a.contents, r0.style)
+			copyPics(a, na); copyKeys(a, na)
+			if (s > 20) na.getObject().put(SIZE, s)
+			stamp(na); upd(na); nid = idOf(na)
+		} else if (a.type == PDFAnnotation.TYPE_INK) {
+			val na = pgTo.createAnnotation(PDFAnnotation.TYPE_INK)
+			for (st in r0.ink) na.addInkList(Array(st.size / 2) { k -> tr(st[k * 2], st[k * 2 + 1]) })
+			na.setColor(rgbFloats(r0.color))
+			copyPics(a, na); copyKeys(a, na)
+			stamp(na); upd(na); nid = idOf(na)
+		} else if (a.type == PDFAnnotation.TYPE_LINE) {
+			val l = r0.line ?: throw IllegalStateException("no line")
+			val na = pgTo.createAnnotation(PDFAnnotation.TYPE_LINE)
+			na.setLine(tr(l[0], l[1]), tr(l[2], l[3]))
+			na.setColor(rgbFloats(r0.color))
+			copyKeys(a, na)
+			stamp(na); upd(na); nid = idOf(na)
+		} else if (a.type == PDFAnnotation.TYPE_SQUARE || a.type == PDFAnnotation.TYPE_CIRCLE) {
+			val na = pgTo.createAnnotation(a.type)
+			val r = a.rect
+			na.setRect(Rect(newX, newY, newX + (r.x1 - r.x0), newY + (r.y1 - r.y0)))
+			na.setColor(rgbFloats(r0.color))
+			copyKeys(a, na)
+			stamp(na); upd(na); nid = idOf(na)
+		} else throw IllegalStateException("this annotation cannot move to another page")
+		pgFrom.deleteAnnotation(a)
+		edited(toPage, pgTo)
+		edited(fromPage, pgFrom)
+		nid
+	}
+
 	/** Makes a pen stroke or shape fill [to] instead of [from] (page points). */
 	fun resizeAnnot(page: Int, id: Int, from: RectF, to: RectF, onDone: (List<Annot>?, Int) -> Unit) = edit(page, "Resize", onDone) { pg ->
 		val a = findAnnot(pg, id) ?: throw IllegalStateException("not found")
@@ -1775,6 +1849,20 @@ class PdfEngine(private val ctx: Context) {
 	/* ---------- saving into the original file ---------- */
 
 	/**
+	 * Throttled garbage collection for notebook autosaves (full rewrites without
+	 * it carry orphaned objects forever): compact on the first save after open
+	 * (reclaims legacy bloat), then at most about once a minute, or sooner when
+	 * the file has grown >25% since the last compaction. Worker thread only.
+	 */
+	private fun shouldCompactNotebook(f: File): Boolean {
+		val now = System.currentTimeMillis()
+		if (lastCompactAt == 0L) return true
+		if (now - lastCompactAt >= 60_000L) return true
+		val base = sizeAtCompact
+		return base > 0L && f.length() > (base * 1.25).toLong()
+	}
+
+	/**
 	 * Writes the changes into the PDF itself. Normally MuPDF appends only the changes to the end of
 	 * the file (an incremental save), so even a 500 MB PDF saves quickly and nothing is copied. If the
 	 * file can't be written that way, the whole PDF is saved to a temporary file, copied over the
@@ -1792,7 +1880,9 @@ class PdfEngine(private val ctx: Context) {
 				var err: String? = null
 				var how = ""
 				var ok = false
-				if (!writeFailed && !compact && privateNotebook(u) == null && (try { p.canBeSavedIncrementally() } catch (_: Throwable) { false })) {
+				val notebookFile = privateNotebook(u)
+				val effectiveCompact = compact || (notebookFile != null && shouldCompactNotebook(notebookFile))
+				if (!writeFailed && !effectiveCompact && notebookFile == null && (try { p.canBeSavedIncrementally() } catch (_: Throwable) { false })) {
 					try {
 						openRw(u).use { fd ->
 							p.save(FdStream(fd.fileDescriptor), "incremental")
@@ -1808,9 +1898,10 @@ class PdfEngine(private val ctx: Context) {
 				}
 				if (!ok) {
 					try {
-						fullSave(p, u, compact)
+						fullSave(p, u, effectiveCompact)
 						ok = true
 						how = "wrote the whole file again"
+						if (effectiveCompact && notebookFile != null) { lastCompactAt = System.currentTimeMillis(); sizeAtCompact = notebookFile.length() }
 					} catch (t: Throwable) {
 						err = t.message ?: t.toString()
 						log("save failed: $err")

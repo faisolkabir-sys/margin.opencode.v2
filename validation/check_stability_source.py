@@ -36,10 +36,17 @@ class StabilityChecks(unittest.TestCase):
         # The saved appearance covers the arrow, not just the box.
         self.assertIn("fun drawArrow(",a)
         self.assertIn("r.union(tp[0], tp[1])",a)
+        # Annotations can be dragged to another visible page, without a shadow behind them.
+        self.assertIn("fun moveAnnotAcross(",e)
         p=self.text("PageScrollView.kt")
         # Elbow handle is hit-tested first (touch order: elbow, then target).
         self.assertIn("dragging = 15; editArrow = ar0.copy()",p)
         self.assertIn("dragging = 16; editArrow = ar0.copy()",p)
+        self.assertIn("beginDragFilter(sa.second.id)",p)
+        self.assertIn("onMoveAnnotAcross(sa.first, sa.second.id",p)
+        r=self.text("ReaderActivity.kt")
+        self.assertIn('"Delete arrow"',r)
+        self.assertIn('"Add arrow"',r)
         # Objects are still fitted on save.
         self.assertIn("if (o.isText || o.kind == Obj.STAMP) Art.fit(o)",e)
     def test_rotation_geometry(self):
@@ -83,6 +90,10 @@ class StabilityChecks(unittest.TestCase):
         r=self.text("ReaderActivity.kt")
         self.assertIn("e.saveAndClose(d.notebookId)",r)
         self.assertIn("e.close { closed() }",r)
+        self.assertIn("effectiveCompact",e)
+        self.assertIn("shouldCompactNotebook",e)
+        self.assertIn("fun sweepStale",self.text("Notebooks.kt"))
+        self.assertIn("syncDue",r)
     def test_annotation_gesture_navigation_handoff(self):
         s=self.text("PageScrollView.kt")
         self.assertIn("private var annotationGesture = false",s)
@@ -129,7 +140,16 @@ class StabilityChecks(unittest.TestCase):
         self.assertIn("Create notebook in subject…",r)
         self.assertIn("Delete notebook…",r)
         self.assertIn("Notebook settings",r)
-        self.assertIn("Search in notebook",r)
+        self.assertNotIn("Search in notebook",r)
+        self.assertIn("Open in main tab",r)
+        self.assertIn("showSendTargetPopup",r)
+        self.assertIn("notebookTabId",r)
+        self.assertIn("notebookSelectFirstTap",self.text("PageScrollView.kt"))
+        self.assertIn("!notebookSelectFirstTap && an != null",self.text("PageScrollView.kt"))
+        self.assertIn("!notebookSelectFirstTap && !readOnly",self.text("PageScrollView.kt"))
+        self.assertIn("notebookSelectFirstTap && !readOnly && tool == Tool.NONE",self.text("PageScrollView.kt"))
+        self.assertIn("notePages.notebookSelectFirstTap = true",r)
+        self.assertIn("pages !== notePages && !((an.isNote",r)
         self.assertNotIn("(this session)",r)
         self.assertNotIn("Save & close",r)
         self.assertIn("private fun deleteNotebook(nb: Store.Notebook)",r)
@@ -139,6 +159,7 @@ class StabilityChecks(unittest.TestCase):
         panel=r[r.index("private fun openPanel("):r.index("private fun closePanel()")]
         self.assertNotIn("hideNotebook",panel)
         self.assertIn("panel.bringToFront()",panel)
+        self.assertIn("panel.translationZ = Ui.dpf(this, 12f)",panel)
         self.assertIn("if (notesOpen()) { hideNotebook(); return }",r)
         self.assertIn("PLACE_BOTTOM",r)
         self.assertIn('"Dock below"',r)
@@ -195,7 +216,9 @@ class StabilityChecks(unittest.TestCase):
         # Reading is one card under the standard header (no loose controls).
         r=s[s.index("private fun readingSection()"):s.index("private fun toolsSection()")]
         self.assertIn('header("READING")',r)
-        self.assertIn("Store.setMarginMarkers(c, it)",r)
+        # Side-margin annotation markers were removed entirely.
+        self.assertNotIn("Annotation margin markers",r)
+        self.assertNotIn("Store.setMarginMarkers(c, it)",r)
         # Customize Tools: Done persists all three surfaces; Cancel discards.
         t=self.text("Tools.kt")
         self.assertIn("bar.save(c, bar.cur); text.save(c, text.cur); empty.save(c, empty.cur)",t)
@@ -226,6 +249,77 @@ class StabilityChecks(unittest.TestCase):
         np=self.text("NotePopover.kt")
         self.assertIn("val editColour: ((Int) -> Unit)? = null",np)
         self.assertIn("selColourIdx",np)
+
+    def test_subject_intelligence_phase1(self):
+        # Subject classification: prepare() harvests metadata + outline titles + a first-pages
+        # text sample into Book.meta (marked sections, weighted 3/2/1); classifyScored accepts a
+        # built-in subject only confidently and reports why; words learned from hand-placed books
+        # persist in Store.learnedWords. Manual subjects always win (subjectOf unchanged).
+        sh=self.text("Shelf.kt")
+        self.assertIn("const val META_MARK",sh)
+        self.assertIn("outlineTitles(d)",sh)
+        self.assertIn("sampleText(d)",sh)
+        self.assertIn("toStructuredText",sh)
+        self.assertIn("class Scored(",sh)
+        self.assertIn("fun classifyScored(",sh)
+        self.assertIn("best.score >= 2.0",sh)
+        self.assertIn("fun learnFromManual(",sh)
+        self.assertIn("Store.setLearnedWords(ctx, learned)",sh)
+        st=self.text("Store.kt")
+        self.assertIn("fun learnedWords(",st)
+        self.assertIn("fun setLearnedWords(",st)
+        lib=self.text("LibraryActivity.kt")
+        self.assertIn("b.meta.startsWith(Shelf.META_MARK)",lib)
+        self.assertIn("Shelf.learnFromManual(this, b)",lib)
+        self.assertIn("Shelf.subjectScored(b,",lib)
+        self.assertIn("Store.learnedWords(this)",lib)
+
+    def test_panel_navigation_closes_in_wide(self):
+        # Selecting a chapter (Contents), page (Pages grid) or note jumps via jumpTo(),
+        # which must close the panel in landscape/wide too — not only when !isWide().
+        r=self.text("ReaderActivity.kt")
+        j=r[r.index("private fun jumpTo(page: Int)"):r.index("private fun showOutline(")]
+        self.assertIn("pages.goToPage(page)",j)
+        self.assertIn("closePanel()",j)
+        self.assertNotIn("isWide()",j)
+
+    def test_floating_capture_button(self):
+        # Settings › Tools switch activates a draggable capture button over the page;
+        # tap runs the existing capture(), drag persists the spot as root fractions.
+        st=self.text("Store.kt")
+        self.assertIn("fun floatingCapture(ctx: Context)",st)
+        self.assertIn("fun setFloatingCapture(ctx: Context",st)
+        self.assertIn("fun captureBtnX(ctx: Context)",st)
+        self.assertIn("fun setCaptureBtnPosition(ctx: Context",st)
+        s=self.text("SettingsActivity.kt")
+        self.assertIn('"Floating capture button"',s)
+        self.assertIn("Store.setFloatingCapture(c, it)",s)
+        self.assertIn('"Reset capture button position"',s)
+        r=self.text("ReaderActivity.kt")
+        f=r[r.index("private fun buildFloatingCapture()"):r.index("/* ---------- Capture ---------- */")]
+        self.assertIn('contentDescription = "Capture"',f)
+        self.assertIn("capture()",f)
+        self.assertIn("Store.setCaptureBtnPosition(c, v.translationX / w, v.translationY / h)",f)
+        self.assertIn("private fun placeFloatingCapture()",f)
+        self.assertIn("private fun refreshFloatingCapture()",f)
+        self.assertIn("refreshFloatingCapture()",r[r.index("override fun onResume()"):r.index("/* ---------- building the screen ---------- */")])
+        # The highlighter bottom-bar button is untouched by this change.
+        self.assertIn('"highlighter"',st[st.index("val BAR_DEFAULT"):st.index("\n",st.index("val BAR_DEFAULT"))])
+
+    def test_text_menu_has_no_share_or_capture(self):
+        # User decision: the highlighting (text-selection) menu carries no Share-text
+        # or Capture entries. Capture stays in the bar/More, empty-place menu and on
+        # the floating button; sharing stays in Notes/capture actions.
+        st=self.text("Store.kt")
+        seg=st[st.index("val TEXT_ITEMS"):st.index("\n",st.index("val TEXT_ITEMS"))]
+        self.assertNotIn('"share"',seg)
+        self.assertNotIn('"capture"',seg)
+        self.assertIn('"capture"',st[st.index("val BAR_ITEMS"):st.index("\n",st.index("val BAR_ITEMS"))])
+        self.assertIn('"capture"',st[st.index("val EMPTY_ITEMS"):st.index("\n",st.index("val EMPTY_ITEMS"))])
+        r=self.text("ReaderActivity.kt")
+        self.assertNotIn("capture(pages.selectionRect())",r)
+        self.assertNotIn("shareText(this, pages.selectionText()",r)
+        self.assertNotIn('"share" -> barIcon(R.drawable.ic_share_w) { v -> textAction(id, v) }',r)
 
     def test_drawables_exist(self):
         res=D.parents[3]/"res"

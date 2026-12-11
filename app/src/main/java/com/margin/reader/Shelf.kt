@@ -10,6 +10,7 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import com.artifex.mupdf.fitz.Document
 import com.artifex.mupdf.fitz.Matrix
+import com.artifex.mupdf.fitz.Outline
 import com.artifex.mupdf.fitz.Rect
 import com.artifex.mupdf.fitz.RectI
 import com.artifex.mupdf.fitz.android.AndroidDrawDevice
@@ -19,12 +20,19 @@ import java.io.FileOutputStream
 /** The Library's helpers: covers, finding PDFs on the tablet, folders and subjects. */
 object Shelf {
 
+	/** Marks Book.meta harvested by the subject-intelligence Phase 1 (older meta has no mark and is re-harvested once). Sections inside meta: head (PDF title/subject/keywords), then META_CONTENTS (outline titles), then META_SAMPLE (first-pages text). classify weights them 3/2/1. */
+	const val META_MARK = "\u0001"
+	const val META_CONTENTS = "\u0002"
+	const val META_SAMPLE = "\u0003"
+
 	/* ---------- covers and the words inside a PDF ---------- */
 
 	/**
 	 * Opens the PDF once (in the background) to draw its first page as the cover, if there is
-	 * none yet, and to read the title, subject and keywords written inside it.
-	 * Returns those words ("" when there are none), or null when the PDF could not be opened.
+	 * none yet, and to harvest the words that classify its subject: the title/subject/keywords
+	 * written inside it, its outline (contents) titles, and a capped sample of the first pages'
+	 * text. Returns those words (marked, see META_MARK; "" only for a password PDF), or null
+	 * when the PDF could not be opened.
 	 */
 	fun prepare(ctx: Context, b: Book, cover: File, width: Int = 300): String? {
 		val u = Uri.parse(b.uri)
@@ -37,9 +45,10 @@ object Shelf {
 			} else Document.openDocument(u.path ?: return null)
 			val d = doc ?: return null
 			if (d.needsPassword()) return ""
-			val words = listOf(Document.META_INFO_TITLE, "info:Subject", "info:Keywords")
+			val head = listOf(Document.META_INFO_TITLE, "info:Subject", "info:Keywords")
 				.mapNotNull { k -> try { d.getMetaData(k) } catch (_: Throwable) { null } }
 				.filter { it.isNotBlank() }.joinToString(" ").take(400)
+			val words = (META_MARK + head + META_CONTENTS + outlineTitles(d) + META_SAMPLE + sampleText(d)).take(3000)
 			if (!cover.exists()) {
 				val page = d.loadPage(0)
 				try {
@@ -70,6 +79,61 @@ object Shelf {
 			try { doc?.destroy() } catch (_: Throwable) { }
 			try { pfd?.close() } catch (_: Throwable) { }
 		}
+	}
+
+	/** Outline (contents) titles, flat, capped — the middle-weight section for classify. */
+	private fun outlineTitles(d: Document): String {
+		val out = ArrayList<String>()
+		try {
+			val ol = d.loadOutline()
+			if (ol != null) flattenTitles(ol, 0, out)
+		} catch (_: Throwable) { }
+		return out.joinToString(" ").take(1200)
+	}
+
+	private fun flattenTitles(list: Array<Outline>, depth: Int, out: ArrayList<String>) {
+		for (node in list) {
+			if (out.size >= 48) return
+			val t = try { node.title } catch (_: Throwable) { null }
+			if (!t.isNullOrBlank()) out.add(t.trim())
+			val down = try { node.down } catch (_: Throwable) { null }
+			if (down != null && depth < 4) flattenTitles(down, depth + 1, out)
+		}
+	}
+
+	/** Capped text sample from the first pages (same structured-text API the reader uses to select text). Scanned/image PDFs simply yield "". */
+	private fun sampleText(d: Document): String {
+		val sb = StringBuilder()
+		val pages = try { d.countPages() } catch (_: Throwable) { 0 }
+		var i = 0
+		while (i < 3 && i < pages && sb.length < 2000) {
+			try {
+				val pg = d.loadPage(i)
+				val st = pg.toStructuredText("preserve-whitespace,preserve-ligatures")
+				try {
+					val blocks = st.blocks
+					if (blocks != null) for (b in blocks) {
+						if (sb.length >= 2000) break
+						val lines = b?.lines ?: continue
+						for (l in lines) {
+							if (sb.length >= 2000) break
+							val chars = l?.chars ?: continue
+							for (c in chars) {
+								if (sb.length >= 2000) break
+								val ch = c?.c ?: continue
+								sb.appendCodePoint(ch)
+							}
+							sb.append(' ')
+						}
+					}
+				} finally {
+					try { st.destroy() } catch (_: Throwable) { }
+					try { pg.destroy() } catch (_: Throwable) { }
+				}
+			} catch (_: Throwable) { }
+			i++
+		}
+		return sb.toString()
 	}
 
 	/* ---------- finding PDFs on the tablet ---------- */
@@ -183,36 +247,114 @@ object Shelf {
 
 	private fun words(s: String): List<String> = s.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
 
-	private fun hits(ws: List<String>, joined: String, keys: List<String>): Int {
-		var n = 0
+	/** One weighted section of classifier input. Head = file name + PDF metadata (3), contents = outline titles (2), sample = first-pages text (1). Text without the section marks is all head, as before. */
+	private class Section(val text: String, val weight: Double) {
+		val ws: List<String> = words(text)
+		val joined: String = ws.joinToString(" ")
+	}
+
+	private fun sectionsOf(text: String): List<Section> {
+		val head = text.substringBefore(META_CONTENTS)
+		val rest = text.substringAfter(META_CONTENTS, "")
+		return listOf(Section(head, 3.0), Section(rest.substringBefore(META_SAMPLE), 2.0), Section(rest.substringAfter(META_SAMPLE, ""), 1.0))
+	}
+
+	/** The keywords of [keys] that match this section (same matching as before: phrase, short exact word, else word-start). */
+	private fun matchedKeys(sec: Section, keys: List<String>): List<String> {
+		val out = ArrayList<String>()
 		for (k0 in keys) {
 			val k = k0.lowercase().trim()
 			if (k.isEmpty()) continue
 			val hit = when {
-				k.contains(' ') || k.contains('-') -> joined.contains(words(k).joinToString(" "))
-				k.length <= 3 -> ws.any { it == k }
-				else -> ws.any { it.startsWith(k) }
+				k.contains(' ') || k.contains('-') -> sec.joined.contains(words(k).joinToString(" "))
+				k.length <= 3 -> sec.ws.any { it == k }
+				else -> sec.ws.any { it.startsWith(k) }
 			}
-			if (hit) n++
+			if (hit) out.add(k)
 		}
-		return n
+		return out
 	}
 
-	/** The subject Margin finds for this name and these words, among the user's subjects and its own. */
-	fun classify(text: String, custom: List<Store.Subject>): String {
-		val ws = words(text)
-		val joined = ws.joinToString(" ")
-		var best = OTHER
-		var score = 0
-		for (s in custom) { val h = hits(ws, joined, s.words); if (h > score) { score = h; best = s.name } }
-		if (score > 0) return best // the user's own subjects come first
-		for ((name, keys) in BUILTIN) { val h = hits(ws, joined, keys); if (h > score) { score = h; best = name } }
-		if (score > 0) return best
-		return if (hits(ws, joined, EXAM_WORDS) > 0) EXAM else OTHER
+	/** Weighted score over all sections: each matched word counts at its best section's weight. Returns the score and the matched words. */
+	private fun scoreKeys(sections: List<Section>, keys: List<String>): Pair<Double, List<String>> {
+		val perSection = sections.map { matchedKeys(it, keys) }
+		var score = 0.0
+		val why = ArrayList<String>()
+		for (k0 in keys) {
+			val k = k0.lowercase().trim()
+			if (k.isEmpty()) continue
+			var bestW = 0.0
+			for ((idx, m) in perSection.withIndex()) if (k in m) bestW = maxOf(bestW, sections[idx].weight)
+			if (bestW > 0) { score += bestW; why.add(k) }
+		}
+		return Pair(score, why)
 	}
 
-	fun subjectOf(b: Book, custom: List<Store.Subject>): String =
-		if (b.subjectManual && b.subject.isNotEmpty()) b.subject else classify(Files.prettyName(b.name) + " " + b.meta, custom)
+	/** The winning subject and why: score weighted 3/2/1 per matched word, hits the matched-word count, why those words. A built-in subject is accepted only confidently (score >= 2: any head or contents hit, or two sampled-text hits) — one passing mention in sampled body text alone (score 1) falls through to Exam prep / Other. */
+	class Scored(val subject: String, val score: Double, val hits: Int, val why: List<String>)
+
+	/** The subject Margin finds for this text, among the user's subjects and its own. User subjects come first, as before; [learned] words (see Store.learnedWords) count as extra keywords of their subject. */
+	fun classifyScored(text: String, custom: List<Store.Subject>, learned: Map<String, List<String>> = emptyMap()): Scored {
+		val sections = sectionsOf(text)
+		var bestUser: Scored? = null
+		for (s in custom) {
+			val (score, why) = scoreKeys(sections, s.words + (learned[s.name] ?: emptyList()))
+			if (score > 0 && (bestUser == null || score > bestUser.score)) bestUser = Scored(s.name, score, why.size, why)
+		}
+		if (bestUser != null) return bestUser // the user's own subjects come first
+		var best: Scored? = null
+		for ((name, keys) in BUILTIN) {
+			val (score, why) = scoreKeys(sections, keys + (learned[name] ?: emptyList()))
+			if (score > 0 && (best == null || score > best.score || (score == best.score && why.size > best.hits))) best = Scored(name, score, why.size, why)
+		}
+		if (best != null && best.score >= 2.0) return best
+		val examWhy = sections.flatMap { matchedKeys(it, EXAM_WORDS) }.distinct()
+		if (examWhy.isNotEmpty()) return Scored(EXAM, examWhy.size.toDouble(), examWhy.size, examWhy)
+		return Scored(OTHER, 0.0, 0, emptyList())
+	}
+
+	fun classify(text: String, custom: List<Store.Subject>, learned: Map<String, List<String>> = emptyMap()): String =
+		classifyScored(text, custom, learned).subject
+
+	fun subjectOf(b: Book, custom: List<Store.Subject>, learned: Map<String, List<String>> = emptyMap()): String =
+		if (b.subjectManual && b.subject.isNotEmpty()) b.subject else classify(Files.prettyName(b.name) + " " + b.meta, custom, learned)
+
+	/** [subjectOf] with the words that decided it, for the book menu's subject line. A book placed by hand reports its stored subject with no "why". */
+	fun subjectScored(b: Book, custom: List<Store.Subject>, learned: Map<String, List<String>> = emptyMap()): Scored =
+		if (b.subjectManual && b.subject.isNotEmpty()) Scored(b.subject, 0.0, 0, emptyList())
+		else classifyScored(Files.prettyName(b.name) + " " + b.meta, custom, learned)
+
+	/**
+	 * Learns from a book the user just put in a subject by hand: words appearing (in file name or
+	 * PDF metadata) in at least two of that subject's hand-placed books, and not already a keyword
+	 * of any subject, become learned words of the subject — so the next book by the same author
+	 * finds its way there by itself. Capped at 24 learned words per subject.
+	 */
+	fun learnFromManual(ctx: Context, moved: Book) {
+		if (!moved.subjectManual || moved.subject.isEmpty()) return
+		val target = moved.subject
+		val mine = Store.books(ctx).filter { it.subjectManual && it.subject == target }
+		if (mine.size < 2) return
+		val counts = HashMap<String, Int>()
+		for (b in mine) for (w in words(Files.prettyName(b.name) + " " + b.meta.substringBefore(META_CONTENTS)).toSet()) counts[w] = (counts[w] ?: 0) + 1
+		val known = HashSet<String>()
+		for ((_, ks) in BUILTIN) for (k in ks) known.add(k.lowercase().trim())
+		for (k in EXAM_WORDS) known.add(k)
+		for (s in Store.subjects(ctx)) { known.addAll(s.words.map { it.lowercase().trim() }); known.addAll(words(s.name)) }
+		known.addAll(words(target))
+		val learned = Store.learnedWords(ctx).toMutableMap()
+		val have = (learned[target] ?: emptyList()).toMutableList()
+		known.addAll(have)
+		val fresh = counts.entries
+			.filter { it.value >= 2 && it.key.length >= 4 && it.key !in known && it.key !in STOP && !it.key.all { ch -> ch.isDigit() } }
+			.sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+			.map { it.key }
+			.take(maxOf(0, 24 - have.size))
+		if (fresh.isEmpty()) return
+		have.addAll(fresh)
+		learned[target] = have
+		Store.setLearnedWords(ctx, learned)
+	}
 
 	/** All subject names in the order the Subjects tab offers them in "Move to…". */
 	fun allSubjects(custom: List<Store.Subject>): List<String> =
@@ -220,10 +362,10 @@ object Shelf {
 
 	private val STOP = setOf("the", "and", "for", "with", "from", "edition", "edn", "vol", "volume", "part", "book", "pdf", "new", "complete", "guide", "text", "textbook", "manual", "handbook", "short", "essential", "essentials", "principles", "practice", "chapter", "copy", "final", "updated", "version", "full", "free", "download", "telegram")
 
-	/** Words that come up in several "Other" PDFs: ideas for new subjects. */
+	/** Words that come up in several "Other" PDFs: ideas for new subjects. File name + harvested head/contents only — sampled body text would suggest generic words. */
 	fun suggestions(others: List<Book>): List<Pair<String, Int>> {
 		val count = HashMap<String, Int>()
-		for (b in others) for (w in words(Files.prettyName(b.name) + " " + b.meta).toSet()) {
+		for (b in others) for (w in words(Files.prettyName(b.name) + " " + b.meta.substringBefore(META_SAMPLE)).toSet()) {
 			if (w.length < 4 || w in STOP || w.all { it.isDigit() }) continue
 			count[w] = (count[w] ?: 0) + 1
 		}

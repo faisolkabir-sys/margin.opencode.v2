@@ -78,29 +78,35 @@ object Ui {
 	 *  The label is always one centred line: it shrinks to fit a narrow tile
 	 *  (reflowing automatically on rotation / resize / split-screen) instead
 	 *  of wrapping mid-word, and the minimum height keeps every tile in a
-	 *  row the same height so icons and labels stay aligned. */
-	fun tile(c: Context, res: Int, label: String, tint: Int = INK, onClick: (View) -> Unit): LinearLayout =
+	 *  row the same height so icons and labels stay aligned.
+	 *  The dock passes device-sized [iconDp]/label sizes (and hides the label
+	 *  when a side dock is too short for readable text); sheets keep the defaults. */
+	fun tile(c: Context, res: Int, label: String, tint: Int = INK, iconDp: Float = 24f, labelSp: Float = 11.5f,
+		minLabelSp: Int = 8, maxLabelSp: Int = 11, minHeightDp: Float = 54f, showLabel: Boolean = true,
+		onClick: (View) -> Unit): LinearLayout =
 		LinearLayout(c).apply {
 			orientation = LinearLayout.VERTICAL
 			gravity = Gravity.CENTER
 			background = ripple(null, dpf(c, 10f))
 			// Small side padding: dock tiles share the screen width equally, so
 			// wide padding eats the space a long label needs on a phone.
-			setPadding(dp(c, 4f), dp(c, 6f), dp(c, 4f), dp(c, 6f))
-			minimumHeight = dp(c, 54f)
+			val padV = if (minHeightDp < 48f) 3f else 6f
+			setPadding(dp(c, 4f), dp(c, padV), dp(c, 4f), dp(c, padV))
+			minimumHeight = dp(c, minHeightDp)
 			addView(ImageView(c).apply {
 				setImageResource(res)
 				imageTintList = ColorStateList.valueOf(tint)
-			}, LinearLayout.LayoutParams(dp(c, 24f), dp(c, 24f)))
-			addView(text(c, label, 11.5f, tint).apply {
+			}, LinearLayout.LayoutParams(dp(c, iconDp), dp(c, iconDp)))
+			addView(text(c, label, labelSp, tint).apply {
 				gravity = Gravity.CENTER
 				maxLines = 1
 				ellipsize = TextUtils.TruncateAt.END
 				contentDescription = label
+				visibility = if (showLabel) View.VISIBLE else View.GONE
 				if (Build.VERSION.SDK_INT >= 26) {
-					setAutoSizeTextTypeUniformWithConfiguration(8, 11, 1, TypedValue.COMPLEX_UNIT_SP)
+					setAutoSizeTextTypeUniformWithConfiguration(minLabelSp, maxLabelSp, 1, TypedValue.COMPLEX_UNIT_SP)
 				}
-				setPadding(0, dp(c, 4f), 0, 0)
+				setPadding(0, dp(c, if (showLabel) 4f else 0f), 0, 0)
 			}, LinearLayout.LayoutParams(MATCH, WRAP))
 			isClickable = true
 			setOnClickListener { onClick(it) }

@@ -176,6 +176,22 @@ object Store {
 		prefs(ctx).edit().putString("subjects", a.toString()).apply()
 	}
 
+	/** Words learned from books the user put in a subject by hand (subject name -> words) — subject intelligence Phase 1. Empty on installs that predate it. */
+	fun learnedWords(ctx: Context): Map<String, List<String>> {
+		val out = LinkedHashMap<String, List<String>>()
+		try {
+			val o = JSONObject(prefs(ctx).getString("learnedWords", "{}"))
+			for (k in o.keys()) { val a = o.getJSONArray(k); out[k] = (0 until a.length()).map { a.getString(it) } }
+		} catch (_: Throwable) { }
+		return out
+	}
+
+	fun setLearnedWords(ctx: Context, m: Map<String, List<String>>) {
+		val o = JSONObject()
+		for ((k, v) in m) o.put(k, JSONArray(v))
+		prefs(ctx).edit().putString("learnedWords", o.toString()).apply()
+	}
+
 	fun put(ctx: Context, b: Book) {
 		if (b.uri.contains("/notebooks/")) return // a notebook is not a book of the Library
 		val list = books(ctx)
@@ -436,6 +452,15 @@ object Store {
 	fun sliderVertical(ctx: Context) = prefs(ctx).getBoolean("sliderVertical", false)
 	fun setSliderVertical(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("sliderVertical", v).apply()
 
+	/** Tool-dock position: 0 in the bottom bar, 1 as a vertical dock on the left edge. */
+	fun toolDockPos(ctx: Context) = prefs(ctx).getInt("toolDockPos", 0).coerceIn(0, 1)
+	fun setToolDockPos(ctx: Context, v: Int) = prefs(ctx).edit().putInt("toolDockPos", v.coerceIn(0, 1)).apply()
+
+	/** Bottom-bar size scale on top of the automatic device sizing: 0 Compact, 1 Standard, 2 Large.
+	 *  Scales dock icons/labels/tile heights and the horizontal slider row. */
+	fun toolDockSize(ctx: Context) = prefs(ctx).getInt("toolDockSize", 1).coerceIn(0, 2)
+	fun setToolDockSize(ctx: Context, v: Int) = prefs(ctx).edit().putInt("toolDockSize", v.coerceIn(0, 2)).apply()
+
 	/** The height new stamps get (the last size used), in points. */
 	fun stampH(ctx: Context) = prefs(ctx).getFloat("stampH", 24f)
 	fun setStampH(ctx: Context, v: Float) = prefs(ctx).edit().putFloat("stampH", v.coerceIn(10f, 160f)).apply()
@@ -490,8 +515,6 @@ object Store {
 
 	fun initialRenderBatch(ctx: Context) = prefs(ctx).getInt("initialRenderBatch", 30).coerceIn(30, 100)
 	fun setInitialRenderBatch(ctx: Context, count: Int) = prefs(ctx).edit().putInt("initialRenderBatch", count.coerceIn(30, 100)).apply()
-	fun marginMarkers(ctx: Context) = prefs(ctx).getBoolean("marginMarkers", true)
-	fun setMarginMarkers(ctx: Context, value: Boolean) = prefs(ctx).edit().putBoolean("marginMarkers", value).apply()
 	fun notebookFloating(ctx: Context) = prefs(ctx).getBoolean("notebookFloating", true)
 	fun setNotebookFloating(ctx: Context, value: Boolean) = prefs(ctx).edit().putBoolean("notebookFloating", value).apply()
 
@@ -509,6 +532,10 @@ object Store {
 
 	fun setNotebookPlacement(ctx: Context, v: Int) = prefs(ctx).edit().putInt("notebookPlace", v.coerceIn(PLACE_FLOAT, PLACE_BOTTOM)).apply()
 
+	/** Most recently opened notebook (send-to-notebook's "current" fallback). */
+	fun lastNotebookId(ctx: Context): String? = prefs(ctx).getString("nbLastId", null)
+	fun setLastNotebookId(ctx: Context, id: String) = prefs(ctx).edit().putString("nbLastId", id).apply()
+
 	/** Dock-below height as a fraction of the space between the bars (portrait/phone reading). */
 	fun dockBottomHeight(ctx: Context) = prefs(ctx).getFloat("nbDockBottomH", 0.42f).coerceIn(0.28f, 0.7f)
 	fun setDockBottomHeight(ctx: Context, v: Float) = prefs(ctx).edit().putFloat("nbDockBottomH", v.coerceIn(0.28f, 0.7f)).apply()
@@ -521,7 +548,9 @@ object Store {
 	val BAR_DEFAULT = listOf("contents", "highlighter", "pen", "note", "notebook")
 
 	/** Long-press on selected text (the colours always come first). */
-	val TEXT_ITEMS = listOf("tonote", "underline", "strike", "squiggly", "note", "arrownote", "arrowbox", "copy", "copylink", "share", "search", "capture")
+	// No "share"/"capture" here by decision: the highlighting (selection) menu
+	// stays for marking text; sharing/capturing live elsewhere (Notes, capture bar, dock/More, floating button).
+	val TEXT_ITEMS = listOf("tonote", "underline", "strike", "squiggly", "note", "arrownote", "arrowbox", "copy", "copylink", "search")
 	val TEXT_DEFAULT = listOf("tonote", "underline", "strike", "squiggly", "note", "copy")
 
 	/** Long-press on an empty place. */
@@ -649,6 +678,14 @@ object Store {
 	fun floatY(ctx: Context) = prefs(ctx).getFloat("nbFloatY", Float.NaN)
 	fun setFloatSize(ctx: Context, w: Float, h: Float) { prefs(ctx).edit().putFloat("nbFloatW", w).putFloat("nbFloatH", h).apply() }
 	fun setFloatPosition(ctx: Context, x: Float, y: Float) { prefs(ctx).edit().putFloat("nbFloatX", x).putFloat("nbFloatY", y).apply() }
+
+	/** Floating capture button (Settings › Tools): shown over the page when on.
+	 *  Its spot is kept as fractions of the root size (NaN = default spot), like the notebook float above. */
+	fun floatingCapture(ctx: Context) = prefs(ctx).getBoolean("floatingCapture", false)
+	fun setFloatingCapture(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("floatingCapture", v).apply()
+	fun captureBtnX(ctx: Context) = prefs(ctx).getFloat("captureBtnX", Float.NaN)
+	fun captureBtnY(ctx: Context) = prefs(ctx).getFloat("captureBtnY", Float.NaN)
+	fun setCaptureBtnPosition(ctx: Context, x: Float, y: Float) { prefs(ctx).edit().putFloat("captureBtnX", x).putFloat("captureBtnY", y).apply() }
 
 	fun notebookWidth(ctx: Context) = prefs(ctx).getFloat("nbW", 0.45f)
 	fun setNotebookWidth(ctx: Context, v: Float) = prefs(ctx).edit().putFloat("nbW", v).apply()

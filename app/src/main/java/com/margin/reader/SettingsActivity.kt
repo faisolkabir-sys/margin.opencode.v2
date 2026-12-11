@@ -167,13 +167,16 @@ class SettingsActivity : Activity() {
 		box.addView(Sheets.switchRow(c, "Highlighter: a line down the margin highlights the lines beside it", Store.marginHighlight(c)) { Store.setMarginHighlight(c, it) })
 		box.addView(Ui.text(c, "Page slider", 14f).apply { setPadding(0, Ui.dp(c, 8f), 0, Ui.dp(c, 8f)) })
 		box.addView(Sheets.segment(c, arrayOf("Horizontal (bottom)", "Vertical (right edge)"), if (Store.sliderVertical(c)) 1 else 0) { Store.setSliderVertical(c, it == 1) })
+		box.addView(Ui.text(c, "Tool dock position", 14f).apply { setPadding(0, Ui.dp(c, 12f), 0, Ui.dp(c, 8f)) })
+		box.addView(Sheets.segment(c, arrayOf("Bottom", "Left edge"), Store.toolDockPos(c)) { Store.setToolDockPos(c, it) })
+		box.addView(Ui.text(c, "Bottom bar size — auto-adjusts to the screen; this scales the dock and the slider row", 14f).apply { setPadding(0, Ui.dp(c, 12f), 0, Ui.dp(c, 8f)) })
+		box.addView(Sheets.segment(c, arrayOf("Compact", "Standard", "Large"), Store.toolDockSize(c)) { Store.setToolDockSize(c, it) })
 		box.addView(Ui.text(c, "Layout for PDFs opened for the first time (the layout button at the top changes the open PDF: layout, page colour)", 14f).apply { setPadding(0, Ui.dp(c, 12f), 0, Ui.dp(c, 8f)) })
 		box.addView(Sheets.segment(c, arrayOf("Scroll", "Single page", "Two pages"), Store.defaultLayout(c)) { Store.setDefaultLayout(c, it) })
 		box.addView(Ui.text(c, "Default page colour for PDFs opened for the first time", 14f).apply { setPadding(0, Ui.dp(c, 12f), 0, Ui.dp(c, 8f)) })
 		box.addView(Sheets.segment(c, arrayOf("Day", "Sepia", "Night", "Black"), Store.defaultColour(c).coerceIn(0, 3)) { Store.setDefaultColour(c, it) })
 		box.addView(Sheets.switchRow(c, "Hide bars while scrolling", Store.hideBars(c)) { Store.setHideBars(c, it) })
 		box.addView(Sheets.switchRow(c, "Keep the screen on while reading", Store.keepScreenOn(c)) { Store.setKeepScreenOn(c, it) })
-		box.addView(Sheets.switchRow(c, "Annotation margin markers", Store.marginMarkers(c)) { Store.setMarginMarkers(c, it) })
 		wrap.addView(box)
 		return wrap
 	}
@@ -183,7 +186,13 @@ class SettingsActivity : Activity() {
 		val wrap = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
 		wrap.addView(header("TOOLS"))
 		wrap.addView(Ui.text(c, "Bottom bar: " + Store.mainBar(c).size + " / 6 tools · Long-press text: " + Store.textMenu(c).size + " / 7 · Empty space: " + Store.emptyMenu(c).size + " / 8. Also the long-press menus on text and on an empty place.", 13f, Ui.MUTED).apply { setPadding(0, 0, 0, Ui.dp(c, 8f)) })
-		wrap.addView(card().apply { addView(Sheets.row(c, R.drawable.ic_settings, "Customize Tools") { Tools.open(c) { build() } }) })
+		wrap.addView(card().apply {
+			addView(Sheets.row(c, R.drawable.ic_settings, "Customize Tools") { Tools.open(c) { build() } })
+			addView(Ui.line(c))
+			addView(Sheets.switchRow(c, "Floating capture button", Store.floatingCapture(c)) { Store.setFloatingCapture(c, it) })
+			addView(Ui.line(c))
+			addView(Sheets.row(c, R.drawable.ic_crop, "Reset capture button position") { Store.setCaptureBtnPosition(c, Float.NaN, Float.NaN); toast("Capture button position reset") })
+		})
 		return wrap
 	}
 

@@ -26,6 +26,18 @@ object Notebooks {
 
 	/** Private working copies are authoritative; syncPublic mirrors them into shared storage. */
 	fun dir(ctx: Context) = File(ctx.filesDir, "notebook-pdfs").apply { mkdirs() }
+
+	/**
+	 * Deletes stale temp files (older than 10 minutes) left by failed saves,
+	 * page changes, migrations and restores, so full-size leftovers cannot
+	 * accumulate forever. Their replacements are never read back by the app.
+	 */
+	fun sweepStale(ctx: Context) {
+		try {
+			val cutoff = System.currentTimeMillis() - 10 * 60_000L
+			dir(ctx).walkTopDown().filter { it.isFile && it.lastModified() < cutoff && (it.name.startsWith(".") || it.name.endsWith(".tmp")) }.forEach { it.delete() }
+		} catch (_: Throwable) { }
+	}
 	private fun oldDir(ctx: Context) = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "Margin/Notebook")
 	private fun safe(s: String) = s.replace(Regex("[^\\p{L}\\p{N} ._()-]"), "_").trim().trim('.').take(100).ifBlank { "Notebook" }
 	private fun numberedName(folder: File, title: String, exclude: File? = null): String {
@@ -290,12 +302,14 @@ object Notebooks {
 		val tmp = File(src.parentFile, "$id.tmp")
 		val d = Document.openDocument(src.absolutePath)
 		try {
-			val doc = asPdf(d) ?: throw IllegalStateException("not a PDF")
-			if (delete >= 0) { if (doc.countPages() > 1) doc.deletePage(delete) }
-			else doc.insertPage(if (after < 0 || after >= doc.countPages() - 1) -1 else after + 1, newPage(doc, kind))
-			doc.save(tmp.absolutePath, "compress")
-		} finally { d.destroy() }
-		verifyPdf(tmp); java.io.RandomAccessFile(tmp,"rw").use { it.fd.sync() }; android.system.Os.rename(tmp.absolutePath,src.absolutePath)
+			try {
+				val doc = asPdf(d) ?: throw IllegalStateException("not a PDF")
+				if (delete >= 0) { if (doc.countPages() > 1) doc.deletePage(delete) }
+				else doc.insertPage(if (after < 0 || after >= doc.countPages() - 1) -1 else after + 1, newPage(doc, kind))
+				doc.save(tmp.absolutePath, "compress")
+			} finally { d.destroy() }
+			verifyPdf(tmp); java.io.RandomAccessFile(tmp,"rw").use { it.fd.sync() }; android.system.Os.rename(tmp.absolutePath,src.absolutePath)
+		} catch (t: Throwable) { tmp.delete(); throw t }
 	}
 
 	fun pageCount(ctx: Context, id: String): Int = try {

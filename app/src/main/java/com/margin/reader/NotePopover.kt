@@ -34,7 +34,7 @@ class NotePopover(
 	title: String,
 	body: TextView?,
 	extras: List<View>,
-	private val colours: IntArray,
+	private var colours: IntArray,
 	colour: Int,
 	pics: Int,
 	private val act: Actions,
@@ -232,6 +232,12 @@ class NotePopover(
 		background = Ui.ripple(null, Ui.dpf(c, 8f))
 		isClickable = true
 		setOnClickListener { click() }
+	}
+
+	/** A slot colour was edited elsewhere: repaint the swatches from the new colours, ring on [current]. */
+	fun refreshColours(newColours: IntArray, current: Int) {
+		colours = newColours
+		markColour(current)
 	}
 
 	fun markColour(col: Int) {

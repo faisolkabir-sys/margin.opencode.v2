@@ -54,6 +54,8 @@ class PageScrollView(ctx: Context) : View(ctx) {
 		fun onPlaceNote(page: Int, x: Float, y: Float)
 		fun onLongPressEmpty(page: Int, x: Float, y: Float)
 		fun onMoveAnnot(page: Int, id: Int, dx: Float, dy: Float)
+		/** An annotation dropped on another (visible) page at page point (newX, newY) there. */
+		fun onMoveAnnotAcross(fromPage: Int, id: Int, toPage: Int, newX: Float, newY: Float)
 		fun onObjChange(page: Int, id: Int, o: Obj)
 		/** An arrow's elbow or target was dragged to a new place. */
 		fun onArrowChange(page: Int, id: Int, arrow: PdfEngine.ArrowVal)
@@ -83,13 +85,13 @@ class PageScrollView(ctx: Context) : View(ctx) {
 	/** A finger went down on this view (the reader makes it the active one). */
 	var onTouchStart: (() -> Unit)? = null
 	var onBlankTap: ((Int, Float, Float) -> Boolean)? = null
+	/**
+	 * Notebook only: taps on notes/pictures/text only select them (no popover/viewer/editor;
+	 * opening is via the selection bar only), and blank-area typing starts on a
+	 * double-tap — a single tap never hijacks focus/scroll taps or pops the keyboard.
+	 */
+	var notebookSelectFirstTap = false
 	var readOnly = false
-	var marginMarkers = true
-		set(value) {
-			if (field == value) return
-			field = value
-			invalidate() // Navigation overlays must never resize the PDF canvas.
-		}
 	/** Highlighter: a line down the margin highlights the lines beside it. */
 	var marginHighlight = true
 	/** Places taken into a notebook: small corner marks; a tap on one calls [onMarkTap] with its index. */
@@ -231,6 +233,23 @@ class PageScrollView(ctx: Context) : View(ctx) {
 	private var editObj: Obj? = null
 	/** The arrow being dragged by its elbow (15) or target (16), drawn live until saved. */
 	private var editArrow: PdfEngine.ArrowVal? = null
+	/** Where on the annotation the finger grabbed it (page points past its reference corner), for cross-page drops. */
+	private var grabOffX = 0f
+	private var grabOffY = 0f
+	/** The annotation currently excluded from the page drawing while dragged (no static shadow behind it). */
+	private var dragFilterId = 0
+
+	private fun beginDragFilter(id: Int) {
+		if (id == 0 || dragFilterId == id) return
+		dragFilterId = id
+		engine?.setDrawFilter(0, setOf(id)) { redrawAll() }
+	}
+
+	private fun endDragFilter() {
+		if (dragFilterId == 0) return
+		dragFilterId = 0
+		engine?.setDrawFilter(0, emptySet()) { redrawAll() }
+	}
 	private var multiTouch = false
 	/** A stylus has touched the screen: from then on a finger scrolls and only the stylus draws. */
 	private var stylusSeen = false
@@ -1026,84 +1045,6 @@ class PageScrollView(ctx: Context) : View(ctx) {
 		drawArrowOverlay(canvas, a, b)
 		drawToolFeedback(canvas)
 		drawMarks(canvas, a, b)
-		drawAnnotationMarkers(canvas, a, b)
-	}
-
-	private data class MarginMarker(val page: Int, val items: List<PdfEngine.Annot>, val x: Float, val y: Float)
-	private val marginPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-	private fun annotationMarkers(a: Int, b: Int): List<MarginMarker> {
-		if (!marginMarkers || readOnly || width == 0 || height == 0 || pr.size != n * 4 || n == 0) return emptyList()
-		val r = Ui.dpf(context, 11f)
-		val step = Ui.dpf(context, 24f)
-		val result = ArrayList<MarginMarker>()
-		for (p in a..b) {
-			val top = sy(pr[p * 4 + 1]) + r
-			val bottom = sy(pr[p * 4 + 3]) - r
-			val left = sx(pr[p * 4])
-			val x = sx(pr[p * 4 + 2]) - r
-			if (bottom < top || x < left + r || x < 0f || x > width || bottom < 0f || top > height) continue
-			val cells = (annots[p] ?: emptyList()).filter { !it.hidden && !it.isReply && it.type != com.artifex.mupdf.fitz.PDFAnnotation.TYPE_POPUP }.groupBy {
-				val y = psy(p, it.rect.centerY())
-				((y.coerceIn(top, bottom) - top) / step).toInt()
-			}
-			for ((cell, list) in cells) {
-				val y = minOf(bottom, top + cell * step)
-				// Anchor to the page, not the visible viewport (no drifting while scrolling).
-				if (y >= -r && y <= height + r) result.add(MarginMarker(p, list, x, y))
-			}
-		}
-		return result
-	}
-
-	private fun drawAnnotationMarkers(canvas: Canvas, a: Int, b: Int) {
-		val r = Ui.dpf(context, 9f)
-		for (m in annotationMarkers(a, b)) {
-			marginPaint.color = 0xDFFFFFFF.toInt()
-			canvas.drawCircle(m.x, m.y, r + Ui.dpf(context, 1.5f), marginPaint)
-			marginPaint.color = m.items.first().color or 0xFF000000.toInt()
-			val an = m.items.first()
-			val res = when {
-				an.isPicture -> R.drawable.ic_image
-				an.type == com.artifex.mupdf.fitz.PDFAnnotation.TYPE_LINK -> R.drawable.ic_link
-				an.isNote -> R.drawable.ic_note
-				an.isAttachment -> R.drawable.ic_attach
-				an.isInk -> R.drawable.ic_pen
-				an.isShape -> R.drawable.ic_shapes
-				an.isMarkup && an.type == com.artifex.mupdf.fitz.PDFAnnotation.TYPE_UNDERLINE -> R.drawable.ic_marker_underline
-				an.isMarkup -> R.drawable.ic_highlighter
-				an.link != null -> R.drawable.ic_link
-				else -> R.drawable.ic_textbox
-			}
-			context.getDrawable(res)?.mutate()?.apply {
-				setTint(marginPaint.color)
-				setBounds((m.x-r).toInt(), (m.y-r).toInt(), (m.x+r).toInt(), (m.y+r).toInt())
-				draw(canvas)
-			}
-			if (m.items.size > 1) {
-				marginPaint.color = Color.BLACK; marginPaint.textSize = Ui.dpf(context, 8f); marginPaint.textAlign = Paint.Align.CENTER
-				canvas.drawText(m.items.size.toString(), m.x + r, m.y + r, marginPaint)
-			}
-		}
-	}
-
-	private fun tapAnnotationMarker(x: Float, y: Float): Boolean {
-		if (tool != Tool.NONE) return false
-		val (a, b) = visibleRange()
-		val m = annotationMarkers(a, b).minByOrNull { Math.hypot((it.x - x).toDouble(), (it.y - y).toDouble()) } ?: return false
-		if (Math.hypot((m.x - x).toDouble(), (m.y - y).toDouble()) > Ui.dpf(context, 12f)) return false
-		fun jump(an: PdfEngine.Annot) {
-			val area = pageArea(m.page)
-			if (area != null) goToPage(m.page, ((an.rect.centerY() - area.top) / maxOf(1f, area.height()) - 0.2f).coerceIn(0f, 0.95f))
-			selectAnnotById(m.page, an.id)
-		}
-		if (m.items.size == 1) jump(m.items.first())
-		else {
-			val menu = android.widget.PopupMenu(context, this)
-			for ((i, an) in m.items.withIndex()) menu.menu.add(0, i, i, an.text.trim().take(60).ifEmpty { "Annotation " + (i + 1) })
-			menu.setOnMenuItemClickListener { item -> jump(m.items[item.itemId]); true }
-			menu.show()
-		}
-		return true
 	}
 
 	private val cornerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
@@ -1192,10 +1133,11 @@ class PageScrollView(ctx: Context) : View(ctx) {
 			val p = sa.first
 			val o = editObj ?: sa.second.obj
 			// Live: the object itself follows the finger (dragged picture), or is drawn anew while changed.
-			if (dragging == 6 || dragging in 8..9 || dragging == 11 || dragging == 15 || dragging == 16) {
-				// Opaque paper cover over the whole old appearance (arrow included): no static shadow behind the drag.
-				coverPaint.color = (paperPaint.color and 0x00FFFFFF) or 0xFF000000.toInt()
-				canvas.drawRect(coverScreenRect(p, sa.second), coverPaint)
+			if (dragging == 6 || dragging in 8..9 || dragging == 11) {
+				// Bridge only: the draw filter removes the old appearance from the page rendering,
+				// and arrow drags (15/16) get no cover at all so the page text stays fully visible.
+				coverPaint.color = 0xB0FFFFFF.toInt()
+				canvas.drawRect(hostCoverScreenRect(p, sa.second), coverPaint)
 			}
 			if (dragging == 6) {
 				val shot = dragShot
@@ -1386,13 +1328,13 @@ class PageScrollView(ctx: Context) : View(ctx) {
 	private fun startGhost(p: Int, cover: RectF, dest: RectF, shot: Bitmap?, o: Obj?) {
 		clearGhost()
 		ghostPage = p; ghostCover = cover; ghostDest = dest; ghostShot = shot; ghostObj = o
-		postDelayed(ghostTimeout, 2500)
+		postDelayed(ghostTimeout, 900)
 	}
 
 	private fun drawGhost(canvas: Canvas) {
 		val p = ghostPage
 		if (p < 0 || p >= n) return
-		coverPaint.color = (paperPaint.color and 0x00FFFFFF) or 0xFF000000.toInt()
+		coverPaint.color = (paperPaint.color and 0x00FFFFFF) or 0xD8000000.toInt()
 		canvas.drawRect(psx(p, ghostCover.left), psy(p, ghostCover.top), psx(p, ghostCover.right), psy(p, ghostCover.bottom), coverPaint)
 		val shot = ghostShot
 		val o = ghostObj
@@ -1624,6 +1566,15 @@ class PageScrollView(ctx: Context) : View(ctx) {
 	private fun coverScreenRect(p: Int, an: PdfEngine.Annot): RectF {
 		val r = annotScreenRect(p, an, true)
 		arrowOf(an)?.let { ar -> arrowScreenRect(p, an, ar)?.let { r.union(it) } }
+		r.inset(-Ui.dpf(context, 6f), -Ui.dpf(context, 6f))
+		return r
+	}
+
+	/** Cover rect over the annotation itself only (not its arrow): the draw filter hides it during drags,
+	 *  so this only bridges the first frames and must never white-out the page text around the arrow. */
+	private fun hostCoverScreenRect(p: Int, an: PdfEngine.Annot): RectF {
+		val r = annotScreenRect(p, an, true)
+		r.inset(-Ui.dpf(context, 6f), -Ui.dpf(context, 6f))
 		return r
 	}
 
@@ -1747,7 +1698,6 @@ class PageScrollView(ctx: Context) : View(ctx) {
 
 		override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
 			if (suppressGestureTap) return true
-			if (tapAnnotationMarker(e.x, e.y)) return true
 			val pt = toPage(e.x, e.y)
 			if (marks.isNotEmpty() && onMarkTap != null) {
 				val (a, b) = visibleRange()
@@ -1771,22 +1721,27 @@ class PageScrollView(ctx: Context) : View(ctx) {
 				val an = pt?.let { annotAt(it.first, it.second, it.third) }
 				val sel = selectedAnnot
 				// Tapping the box of the selected text box opens it for writing.
-				if (an != null && sel != null && pt != null && sel.first == pt.first && sel.second.id == an.id && an.obj?.isText == true && an.obj.box.contains(pt.second, pt.third)) {
+				// Notebook exception: no tap-opening at all — the selection bar's Edit/View buttons open things.
+				if (!notebookSelectFirstTap && an != null && sel != null && pt != null && sel.first == pt.first && sel.second.id == an.id && an.obj?.isText == true && an.obj.box.contains(pt.second, pt.third)) {
 					listener?.onEditSelected(); return true
 				}
-				if (an != null && pt != null) selectAnnot(pt.first, an) else { clearSelection(); if (pt != null && !readOnly && tool == Tool.NONE && annots.containsKey(pt.first) && onPageArea(e.x, e.y)) onBlankTap?.invoke(pt.first, pt.second, pt.third) }
+				if (an != null && pt != null) selectAnnot(pt.first, an) else { clearSelection(); if (!notebookSelectFirstTap && pt != null && !readOnly && tool == Tool.NONE && annots.containsKey(pt.first) && onPageArea(e.x, e.y)) onBlankTap?.invoke(pt.first, pt.second, pt.third) }
 				return true
 			}
 			if (pt != null && !readOnly) {
 				val w = widgetAt(pt.first, pt.second, pt.third)
 				if (w != null) { listener?.onWidget(pt.first, w); return true }
 				val an = annotAt(pt.first, pt.second, pt.third)
-				if (an != null && an.isPicture) { listener?.onOpenPicture(pt.first, an); return true }
+				if (an != null && an.isPicture) {
+					// Notebook: select first; a second tap (selection branch above) opens it.
+					if (notebookSelectFirstTap) selectAnnot(pt.first, an) else listener?.onOpenPicture(pt.first, an)
+					return true
+				}
 				if (an != null) { selectAnnot(pt.first, an); return true }
 			}
 			val l = linkAt(e.x, e.y)
 			if (l != null && !readOnly) { listener?.onLink(l); return true }
-			if (!readOnly && tool == Tool.NONE && pt != null && annots.containsKey(pt.first) && onPageArea(e.x, e.y) && onBlankTap?.invoke(pt.first, pt.second, pt.third) == true) return true
+			if (!notebookSelectFirstTap && !readOnly && tool == Tool.NONE && pt != null && annots.containsKey(pt.first) && onPageArea(e.x, e.y) && onBlankTap?.invoke(pt.first, pt.second, pt.third) == true) return true
 			// Paged layouts: tap the left or right edge to turn the page.
 			if (paged && zoom < 1.02f && tool == Tool.NONE) {
 				if (e.x < width * 0.22f) { pageBy(-1); return true }
@@ -1797,6 +1752,12 @@ class PageScrollView(ctx: Context) : View(ctx) {
 		}
 
 		override fun onDoubleTap(e: MotionEvent): Boolean {
+			// Notebook: double-tap a blank area starts typing (instead of zooming);
+			// when direct typing is off the callback declines and zoom proceeds as before.
+			if (notebookSelectFirstTap && !readOnly && tool == Tool.NONE) {
+				val pt = toPage(e.x, e.y)
+				if (pt != null && annotAt(pt.first, pt.second, pt.third) == null && annots.containsKey(pt.first) && onPageArea(e.x, e.y) && onBlankTap?.invoke(pt.first, pt.second, pt.third) == true) return true
+			}
 			if (selection != null || tool != Tool.NONE) return true
 			animateZoom(if (zoom > 1.2f) 1f else 2.2f, e.x, e.y)
 			return true
@@ -1904,19 +1865,19 @@ class PageScrollView(ctx: Context) : View(ctx) {
 					val s = Art.edgePoint(host, t[0], t[1]); floatArrayOf((s[0] + t[0]) / 2f, (s[1] + t[1]) / 2f)
 				} else Art.pushOutside(host, ar0.ex, ar0.ey, 22f)
 				if (Math.hypot((ev.x - psx(p, e[0])).toDouble(), (ev.y - psy(p, e[1])).toDouble()) < grab) {
-					dragging = 15; editArrow = ar0.copy(); return true
+					dragging = 15; editArrow = ar0.copy(); beginDragFilter(sa.second.id); return true
 				}
 				if (Math.hypot((ev.x - psx(p, t[0])).toDouble(), (ev.y - psy(p, t[1])).toDouble()) < grab) {
-					dragging = 16; editArrow = ar0.copy(); return true
+					dragging = 16; editArrow = ar0.copy(); beginDragFilter(sa.second.id); return true
 				}
 			}
 			val o = sa.second.obj
 			if (o != null && !o.locked) {
 				if (o.isText && Math.hypot((ev.x - psx(p, o.box.right)).toDouble(), (ev.y - psy(p, (o.box.top + o.box.bottom) / 2f)).toDouble()) < grab) {
-					dragging = 8; editObj = o.copy(); return true
+					dragging = 8; editObj = o.copy(); beginDragFilter(sa.second.id); return true
 				}
 				if ((o.kind == Obj.PICTURE || o.kind == Obj.STAMP) && Math.hypot((ev.x - psx(p, o.box.right)).toDouble(), (ev.y - psy(p, o.box.bottom)).toDouble()) < grab) {
-					dragging = 9; editObj = o.copy()
+					dragging = 9; editObj = o.copy(); beginDragFilter(sa.second.id)
 					dragShot?.recycle(); dragShot = shot(annotScreenRect(p, sa.second))
 					return true
 				}
@@ -1924,7 +1885,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 			if (o == null && sa.second.resizable) {
 				val r = annotScreenRect(p, sa.second)
 				if (Math.hypot((ev.x - r.right).toDouble(), (ev.y - r.bottom).toDouble()) < grab) {
-					dragging = 11
+					dragging = 11; beginDragFilter(sa.second.id)
 					resizeFrom = RectF(sa.second.rect)
 					resizeTo = RectF(sa.second.rect)
 					dragShot?.recycle(); dragShot = shot(r)
@@ -1936,6 +1897,8 @@ class PageScrollView(ctx: Context) : View(ctx) {
 				r.inset(-Ui.dpf(context, 6f), -Ui.dpf(context, 6f))
 				if (r.contains(ev.x, ev.y)) {
 					dragging = 6; moveDx = 0f; moveDy = 0f
+					beginDragFilter(sa.second.id)
+					toPage(ev.x, ev.y)?.let { gp -> val ref = hostRectOf(sa.second); grabOffX = gp.second - ref.left; grabOffY = gp.third - ref.top }
 					// Cut the object out of the screen so it can follow the finger.
 					val whole = coverScreenRect(p, sa.second)
 					dragShotRect = whole
@@ -2144,7 +2107,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 			11 -> {
 				val sa = selectedAnnot
 				if (sa != null && (Math.abs(resizeTo.width() - resizeFrom.width()) > 0.5f || Math.abs(resizeTo.height() - resizeFrom.height()) > 0.5f)) {
-					val cover = toPts(sa.first, coverScreenRect(sa.first, sa.second))
+					val cover = toPts(sa.first, hostCoverScreenRect(sa.first, sa.second))
 					startGhost(sa.first, cover, RectF(resizeTo), dragShot, null)
 					dragShot = null
 					listener?.onResize(sa.first, sa.second.id, RectF(resizeFrom), RectF(resizeTo))
@@ -2154,34 +2117,35 @@ class PageScrollView(ctx: Context) : View(ctx) {
 				val sa = selectedAnnot
 				val slop = Ui.dpf(context, 6f)
 				if (sa != null && (Math.abs(moveDx) > slop || Math.abs(moveDy) > slop)) {
-					val s = scaleOf(sa.first)
-					val cover = toPts(sa.first, coverScreenRect(sa.first, sa.second))
-					val dest = RectF(dragShotRect); dest.offset(moveDx, moveDy)
-					startGhost(sa.first, cover, toPts(sa.first, dest), dragShot, null)
-					dragShot = null
-					listener?.onMoveAnnot(sa.first, sa.second.id, moveDx / s, moveDy / s)
+					val up = toPage(lastUpX, lastUpY)
+					val area = up?.let { pageArea(it.first) }
+					if (up != null && area != null && up.first != sa.first && up.second in area.left..area.right && up.third in area.top..area.bottom) {
+						// Dropped on another visible page (continuous scroll): move it there, same grab offset.
+						startGhost(sa.first, toPts(sa.first, hostCoverScreenRect(sa.first, sa.second)), RectF(), null, null)
+						listener?.onMoveAnnotAcross(sa.first, sa.second.id, up.first, up.second - grabOffX, up.third - grabOffY)
+					} else {
+						val s = scaleOf(sa.first)
+						val cover = toPts(sa.first, hostCoverScreenRect(sa.first, sa.second))
+						val dest = RectF(dragShotRect); dest.offset(moveDx, moveDy)
+						startGhost(sa.first, cover, toPts(sa.first, dest), dragShot, null)
+						dragShot = null
+						listener?.onMoveAnnot(sa.first, sa.second.id, moveDx / s, moveDy / s)
+					}
 				}
 				moveDx = 0f; moveDy = 0f
 			}
 			15, 16 -> {
+				// No ghost/cover here: the live preview already showed the arrow, and covering its
+				// span would white-out the page text underneath.
 				val sa = selectedAnnot
 				val ar = editArrow
-				if (sa != null && ar != null) {
-					// Cover the old saved arrow (opaque) and ghost the new one until the page redraws.
-					sa.second.obj?.let { oo ->
-						val co = oo.copy().apply {
-							arrowMode = ar.mode; tipX = ar.tx; tipY = ar.ty; elbowX = ar.ex; elbowY = ar.ey; arrowAnchored = ar.anchored
-						}
-						startGhost(sa.first, toPts(sa.first, coverScreenRect(sa.first, sa.second)), RectF(), null, co)
-					}
-					listener?.onArrowChange(sa.first, sa.second.id, ar.copy())
-				}
+				if (sa != null && ar != null) listener?.onArrowChange(sa.first, sa.second.id, ar.copy())
 			}
 			8, 9 -> {
 				val sa = selectedAnnot
 				val o = editObj
 				if (sa != null && o != null) {
-					val cover = toPts(sa.first, coverScreenRect(sa.first, sa.second))
+					val cover = toPts(sa.first, hostCoverScreenRect(sa.first, sa.second))
 					if (d == 9) { startGhost(sa.first, cover, RectF(o.box), dragShot, null); dragShot = null }
 					else startGhost(sa.first, cover, RectF(), null, o.copy())
 					listener?.onObjChange(sa.first, sa.second.id, o)
@@ -2190,6 +2154,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 		}
 		if (d == 6 || d == 9 || d == 11) { dragShot?.recycle(); dragShot = null }
 		if (d == 15 || d == 16) editArrow = null
+		endDragFilter()
 		invalidate()
 		listener?.onSelectionChanged()
 	}
@@ -2226,7 +2191,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 					if (dragging == 3) selection = null
 					dragging = 0
 					stroke.clear(); erasePath.clear(); erasing.clear()
-					dragShot?.recycle(); dragShot = null; editObj = null
+					dragShot?.recycle(); dragShot = null; editObj = null; editArrow = null; endDragFilter()
 					invalidate()
 				}
 			}
@@ -2239,7 +2204,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 				if (dragging != 0) {
 					if (ev.actionMasked == MotionEvent.ACTION_CANCEL) {
 						dragging = 0; stroke.clear(); erasePath.clear(); erasing.clear(); selection = null
-						dragShot?.recycle(); dragShot = null; editObj = null; magnifier?.dismiss(); invalidate()
+						dragShot?.recycle(); dragShot = null; editObj = null; editArrow = null; endDragFilter(); magnifier?.dismiss(); invalidate()
 						listener?.onSelectionChanged()
 					} else ownUp()
 				}

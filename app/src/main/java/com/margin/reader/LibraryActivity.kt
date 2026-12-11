@@ -249,7 +249,7 @@ class LibraryActivity : Activity() {
 			filter.isNotEmpty() && (tab == T_FOLDERS || tab == T_SUBJECTS) && g == null -> showGrid(all.sortedBy { it.name.lowercase() }, "")
 			tab == T_FOLDERS && g != null -> showGrid(all.filter { (Shelf.folderOf(it).ifEmpty { OTHER_PLACES }) == g }.sortedBy { it.name.lowercase() }, "This folder is empty now.", g)
 			tab == T_FOLDERS -> showFolders()
-			g != null -> { val cs = Store.subjects(this); showGrid(all.filter { Shelf.subjectOf(it, cs) == g }.sortedBy { it.name.lowercase() }, "No PDFs in $g now.", g, notebooksIn(g)) }
+			g != null -> { val cs = Store.subjects(this); val lw = Store.learnedWords(this); showGrid(all.filter { Shelf.subjectOf(it, cs, lw) == g }.sortedBy { it.name.lowercase() }, "No PDFs in $g now.", g, notebooksIn(g)) }
 			else -> showSubjects()
 		}
 	}
@@ -362,7 +362,9 @@ class LibraryActivity : Activity() {
 		val m = PopupMenu(this, anchor)
 		m.menu.add(0, 1, 0, if (b.fav) "Remove from Favourites" else "Add to Favourites")
 		m.menu.add(0, 3, 1, if (b.isFinished) "Mark as not finished" else "Mark as finished")
-		m.menu.add(0, 4, 2, "Subject: " + Shelf.subjectOf(b, Store.subjects(this)) + " — move to…")
+		val scored = Shelf.subjectScored(b, Store.subjects(this), Store.learnedWords(this))
+		val why = if (scored.why.isNotEmpty()) " (" + scored.why.take(3).joinToString(", ") + ")" else ""
+		m.menu.add(0, 4, 2, "Subject: " + scored.subject + why + " — move to…")
 		m.menu.add(0, 2, 3, "Remove from Library")
 		m.setOnMenuItemClickListener { item ->
 			when (item.itemId) {
@@ -464,10 +466,11 @@ class LibraryActivity : Activity() {
 	private fun showSubjects() {
 		val c = this
 		val cs = Store.subjects(c)
+		val lw = Store.learnedWords(c)
 		val books = Store.books(c).toList()
 		// Read the words inside PDFs not looked at yet, so they can be sorted better.
 		for (b in books) prepare(b)
-		val by = books.groupBy { Shelf.subjectOf(it, cs) }
+		val by = books.groupBy { Shelf.subjectOf(it, cs, lw) }
 		val rows = ArrayList<View>()
 		if (books.isEmpty()) rows.add(empty("No PDFs yet. Tap ↻ to find the PDFs on this tablet; Margin sorts them by subject."))
 		val names = Shelf.allSubjects(cs).filter { by.containsKey(it) } + by.keys.filter { it !in Shelf.allSubjects(cs) }
@@ -515,16 +518,11 @@ class LibraryActivity : Activity() {
 		body.addView(lv)
 	}
 
-	/** A notebook shows beside a book: its own book, else the last PDF read in its subject, else the last PDF read. */
+	/** Opens the notebook as a regular PDF tab (easy fullscreen viewing); its title bar can reopen the original book. */
 	private fun openNotebook(nb: Store.Notebook) {
-		val cs = Store.subjects(this)
-		val recent = Store.recent(this).filter { !it.isMissing }
-		val name = nb.bookKey.substringBeforeLast('|')
-		val b = (if (nb.bookKey.isNotBlank()) recent.firstOrNull { it.key == nb.bookKey } ?: recent.firstOrNull { it.name == name } else null)
-			?: nbFolder(nb).takeIf { it.isNotEmpty() }?.let { f -> recent.firstOrNull { it.opened > 0 && Shelf.subjectOf(it, cs).equals(f, true) } }
-			?: recent.firstOrNull { it.opened > 0 }
-			?: run { Toast.makeText(this, "Open a PDF first", Toast.LENGTH_SHORT).show(); return }
-		startActivity(Intent(this, ReaderActivity::class.java).setData(Uri.parse(b.uri)).putExtra(ReaderActivity.EXTRA_NB, nb.id).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+		val f = try { Notebooks.file(this, nb.id) } catch (t: Throwable) { Toast.makeText(this, "Could not locate this notebook: ${t.message}", Toast.LENGTH_SHORT).show(); return }
+		if (!f.isFile || f.length() <= 0L) { Toast.makeText(this, "This notebook file is missing or empty.", Toast.LENGTH_SHORT).show(); return }
+		startActivity(Intent(this, ReaderActivity::class.java).setData(Uri.fromFile(f)))
 	}
 
 	private fun subjectMenu(anchor: View, name: String) {
@@ -592,6 +590,7 @@ class LibraryActivity : Activity() {
 					else -> { b.subjectManual = true; b.subject = names[i - 1] }
 				}
 				Store.put(this, b)
+				Shelf.learnFromManual(this, b)
 				showBody()
 			}
 			.show()
@@ -599,10 +598,10 @@ class LibraryActivity : Activity() {
 
 	/* ---------- covers and the words inside PDFs ---------- */
 
-	/** Draws the cover and reads the title/subject inside the PDF, once, in the background. */
+	/** Draws the cover and harvests the words inside the PDF (metadata, contents, first pages), once, in the background. */
 	private fun prepare(b: Book) {
 		val cover = Store.thumb(this, b.key)
-		if ((cover.exists() && b.meta.isNotEmpty()) || b.isMissing || !prepTried.add(b.key)) return
+		if ((cover.exists() && b.meta.startsWith(Shelf.META_MARK)) || b.isMissing || !prepTried.add(b.key)) return
 		val app = applicationContext
 		val key = b.key
 		try {
@@ -611,11 +610,11 @@ class LibraryActivity : Activity() {
 				main.post {
 					if (isFinishing) return@post
 					val x = Store.find(this, key) ?: return@post
-					val before = Shelf.subjectOf(x, Store.subjects(this))
-					if (words != null && x.meta.isEmpty()) { x.meta = words.ifEmpty { " " }; Store.put(this, x) }
+					val before = Shelf.subjectOf(x, Store.subjects(this), Store.learnedWords(this))
+					if (!words.isNullOrEmpty() && !x.meta.startsWith(Shelf.META_MARK)) { x.meta = words; Store.put(this, x) }
 					thumbCache.remove(key)
 					if (cover.exists()) for (v in findImages(body)) if (v.tag == key) loadThumb(key, v)
-					if (tab == T_SUBJECTS && group == null && Shelf.subjectOf(x, Store.subjects(this)) != before) scheduleRedraw()
+					if (tab == T_SUBJECTS && group == null && Shelf.subjectOf(x, Store.subjects(this), Store.learnedWords(this)) != before) scheduleRedraw()
 				}
 			}
 		} catch (_: Throwable) { }
