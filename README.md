@@ -6,6 +6,8 @@
 
 **Read PDFs. Mark what matters. Keep your notes in the margin.**
 
+🌐 **Website:** [faisolkabir-sys.github.io/margin.opencode.v2](https://faisolkabir-sys.github.io/margin.opencode.v2/) — GitHub Pages, served from [`docs/index.html`](docs/index.html)
+
 Margin is a fast, offline PDF reader for study, built natively for Android on **MuPDF 1.28.5**
 (`com.artifex.mupdf:fitz`) and on the ideas and project setup of Artifex's **mupdf-android-viewer**
 (AGPL-3.0, commit in `third_party/MUPDF-VIEWER-COMMIT`). Kotlin, classic Android Views, no WebView.

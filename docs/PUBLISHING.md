@@ -16,9 +16,10 @@ targetSdk 34, app id `com.margin.reader`), `AndroidManifest.xml`
 Fast, offline Android PDF reader for study — highlights, notes, pen and notebooks beside every book. Built on MuPDF in Kotlin. AGPL-3.0.
 ```
 
-**Website:** leave blank until there is a project page, or use
-`https://github.com/faisolkabir-sys/margin.opencode.v2/releases`
-(do not invent a domain that doesn't exist yet).
+**Website:** `https://faisolkabir-sys.github.io/margin.opencode.v2/`
+(the GitHub Pages site served from `docs/index.html` in this repo —
+enable under Settings → Pages → Branch `main`, folder `/docs`;
+the page doubles as the privacy policy).
 
 **Topics** (paste all; GitHub allows 20):
 
