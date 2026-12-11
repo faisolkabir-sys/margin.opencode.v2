@@ -149,6 +149,7 @@ class StabilityChecks(unittest.TestCase):
         self.assertNotIn("Layout…",menu)
         self.assertNotIn("Contents / Notes panel",menu)
         self.assertNotIn("Choose SD card",menu)
+        self.assertIn("widthPixels >= Ui.dp(this, 480f)",menu)
         s=self.text("SettingsActivity.kt")
         self.assertIn("private fun notebookCard()",s)
         self.assertIn("ACTION_OPEN_DOCUMENT_TREE",s)

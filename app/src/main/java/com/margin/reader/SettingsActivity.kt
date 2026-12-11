@@ -62,7 +62,14 @@ class SettingsActivity : Activity() {
 		val c = this
 		val nbc = card()
 		nbc.addView(Ui.text(c, "Default notebook opening mode", 14f))
-		nbc.addView(Sheets.segment(c, arrayOf("Floating popup", "Docked right", "Docked below"), Store.notebookPlacement(c)) { Store.setNotebookPlacement(c, it) })
+		val narrowPhone = resources.displayMetrics.widthPixels < Ui.dp(c, 480f)
+		if (narrowPhone) {
+			// No "Docked right" on phones — side docking leaves too little room.
+			val sel = if (Store.notebookPlacement(c) == Store.PLACE_FLOAT) 0 else 1
+			nbc.addView(Sheets.segment(c, arrayOf("Floating popup", "Docked below"), sel) { Store.setNotebookPlacement(c, if (it == 0) Store.PLACE_FLOAT else Store.PLACE_BOTTOM) })
+		} else {
+			nbc.addView(Sheets.segment(c, arrayOf("Floating popup", "Docked right", "Docked below"), Store.notebookPlacement(c)) { Store.setNotebookPlacement(c, it) })
+		}
 		nbc.addView(Sheets.switchRow(c, "Hide floating Notebook when touching main PDF", Store.notebookAutoHide(c)) { Store.setNotebookAutoHide(c, it) })
 		nbc.addView(Ui.text(c, "A docked notebook shows a ⌄ hide button; a floating one hides when the main PDF is touched.", 12.5f, Ui.MUTED).apply { setPadding(0, 0, 0, Ui.dp(c, 8f)) })
 		nbc.addView(Sheets.switchRow(c, "Direct typing on blank pages", Store.directTyping(c)) { Store.setDirectTyping(c, it) })

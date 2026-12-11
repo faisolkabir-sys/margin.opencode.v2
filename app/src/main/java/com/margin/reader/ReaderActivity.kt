@@ -4272,24 +4272,24 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		val foot = LinearLayout(c).apply {
 			orientation = LinearLayout.HORIZONTAL
 			gravity = Gravity.CENTER_VERTICAL
-			setPadding(Ui.dp(c, 6f), Ui.dp(c, 2f), Ui.dp(c, 4f), Ui.dp(c, 2f))
-			minimumHeight = Ui.dp(c, 40f)
+			setPadding(Ui.dp(c, 2f), 0, Ui.dp(c, 2f), 0)
+			minimumHeight = Ui.dp(c, 32f)
 		}
-		nbPrevBtn = Ui.text(c, "‹", 22f, Ui.INK).apply {
+		nbPrevBtn = Ui.text(c, "‹", 20f, Ui.INK).apply {
 			gravity = Gravity.CENTER
-			setPadding(Ui.dp(c, 12f), Ui.dp(c, 6f), Ui.dp(c, 12f), Ui.dp(c, 6f))
-			background = Ui.ripple(null, Ui.dpf(c, 16f))
+			setPadding(Ui.dp(c, 8f), Ui.dp(c, 2f), Ui.dp(c, 8f), Ui.dp(c, 2f))
+			background = Ui.ripple(null, Ui.dpf(c, 12f))
 			contentDescription = "Previous page"
 			isClickable = true
 			setOnClickListener { if (notesOpen()) notePages.pageBy(-1) }
 		}
 		nbPageLabel = Ui.text(c, "Notebook", 12.5f, Ui.MUTED).apply {
-			setSingleLine(); setPadding(Ui.dp(c, 4f), 0, Ui.dp(c, 4f), 0)
+			setSingleLine(); setPadding(Ui.dp(c, 2f), 0, Ui.dp(c, 2f), 0)
 		}
-		nbNextBtn = Ui.text(c, "›", 22f, Ui.INK).apply {
+		nbNextBtn = Ui.text(c, "›", 20f, Ui.INK).apply {
 			gravity = Gravity.CENTER
-			setPadding(Ui.dp(c, 12f), Ui.dp(c, 6f), Ui.dp(c, 12f), Ui.dp(c, 6f))
-			background = Ui.ripple(null, Ui.dpf(c, 16f))
+			setPadding(Ui.dp(c, 8f), Ui.dp(c, 2f), Ui.dp(c, 8f), Ui.dp(c, 2f))
+			background = Ui.ripple(null, Ui.dpf(c, 12f))
 			contentDescription = "Next page"
 			isClickable = true
 			setOnClickListener { if (notesOpen()) notePages.pageBy(1) }
@@ -4297,11 +4297,11 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		foot.addView(nbPrevBtn)
 		foot.addView(nbPageLabel)
 		foot.addView(nbNextBtn)
-		foot.addView(Ui.icon(c, R.drawable.ic_plus, Ui.INK, 40f, "Add page after current page") { addNotebookPage() })
+		foot.addView(Ui.icon(c, R.drawable.ic_plus, Ui.INK, 32f, "Add page after current page") { addNotebookPage() })
 		foot.addView(View(c), Ui.lp(0, 1, 1f))
-		noteResize = Ui.text(c, "↘", 15f, Ui.MUTED).apply {
+		noteResize = Ui.text(c, "↘", 13f, Ui.MUTED).apply {
 			gravity = Gravity.CENTER
-			setPadding(Ui.dp(c, 10f), Ui.dp(c, 8f), Ui.dp(c, 10f), Ui.dp(c, 8f))
+			setPadding(Ui.dp(c, 6f), Ui.dp(c, 4f), Ui.dp(c, 6f), Ui.dp(c, 4f))
 			contentDescription = "Resize notebook"
 		}
 		var sx = 0f; var sy = 0f; var sw = 0; var sh = 0
@@ -4787,7 +4787,8 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		m.menu.add(0, 2, 2, "Delete this page")
 		m.menu.add(0, 6, 3, "Share PDF")
 		m.menu.add(0, 16, 4, "Search in notebook")
-		m.menu.add(0, 17, 5, if (notePlace == Store.PLACE_RIGHT) "✓ Dock right" else "Dock right")
+		// Dock-right is hidden on phone widths — side docking there leaves too little room.
+		if (resources.displayMetrics.widthPixels >= Ui.dp(this, 480f)) m.menu.add(0, 17, 5, if (notePlace == Store.PLACE_RIGHT) "✓ Dock right" else "Dock right")
 		m.menu.add(0, 18, 6, if (notePlace == Store.PLACE_BOTTOM) "✓ Dock below" else "Dock below")
 		m.menu.add(0, 19, 7, if (notePlace == Store.PLACE_FLOAT) "✓ Float over book" else "Float over book")
 		m.menu.add(0, 13, 8, "Notebook settings")
@@ -5017,7 +5018,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		if (!notesOpen() || noteDoc?.opened != true) {
 			if (forceTargetId != null) {
 				val target = Store.notebooks(this).firstOrNull { it.id == forceTargetId }
-				if (target != null) { showNotebook(target) { sendToNotebook(text, pic, page, rect, null, forceTargetId) }; return }
+				if (target != null) { showNotebook(target, { sendToNotebook(text, pic, page, rect, null, forceTargetId) }); return }
 			}
 			openNotebook { sendToNotebook(text, pic, page, rect, null, forceTargetId) }; return
 		}
