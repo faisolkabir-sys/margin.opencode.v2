@@ -365,14 +365,18 @@ class StabilityChecks(unittest.TestCase):
         self.assertNotIn('"share" -> barIcon(R.drawable.ic_share_w) { v -> textAction(id, v) }',r)
 
     def test_modern_android_scan_permissions(self):
-        # targetSdk 34: READ_EXTERNAL_STORAGE is auto-denied without a dialog and scoped
-        # storage blocks direct-path walks + redacts MediaStore DATA, so the scan must ask
-        # for READ_MEDIA_DOCUMENTS on API 34+ and carry MediaStore content uris.
+        # targetSdk 34: on API 33+ READ_EXTERNAL_STORAGE is ignored/auto-denied and scoped
+        # storage blocks direct-path walks + redacts MediaStore DATA. There is no
+        # READ_MEDIA_DOCUMENTS permission (no such Manifest.permission constant in any
+        # API level — referencing it does not compile), so the scan must not gate on a
+        # permission request there: it runs best-effort via MediaStore content uris,
+        # with the SAF folder picker as the fallback.
         man=(D.parents[3]/"AndroidManifest.xml").read_text()
-        self.assertIn("READ_MEDIA_DOCUMENTS",man)
+        self.assertNotIn("android.permission.READ_MEDIA_DOCUMENTS",man)
         self.assertIn('READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"',man)
         lib=self.text("LibraryActivity.kt")
-        self.assertIn("READ_MEDIA_DOCUMENTS",lib)
+        self.assertNotIn("Manifest.permission.READ_MEDIA_DOCUMENTS",lib)
+        self.assertIn("VERSION.SDK_INT >= 33",lib)
         self.assertIn('Folders → Add a folder…',lib)
         sh=self.text("Shelf.kt")
         self.assertIn("val uri: String = \"\"",sh)
