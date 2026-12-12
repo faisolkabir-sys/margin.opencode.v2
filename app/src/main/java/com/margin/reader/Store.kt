@@ -152,6 +152,12 @@ object Store {
 	/** Find new PDFs on the tablet when the Library opens. */
 	fun autoScan(ctx: Context) = prefs(ctx).getBoolean("autoScan", false)
 	fun setAutoScan(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("autoScan", v).apply()
+	/** Sorting PDFs into subjects is the user's choice: off on fresh installs (the Subjects tab prompts instead); installs that already harvested books (marked meta present) default on. */
+	fun subjectsOn(ctx: Context): Boolean {
+		val p = prefs(ctx)
+		return if (p.contains("subjectsOn")) p.getBoolean("subjectsOn", false) else p.getString("books", "[]")?.contains("\u0001") == true
+	}
+	fun setSubjectsOn(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("subjectsOn", v).apply()
 	/** Library: larger text on folder/subject rows; PDFs as a list instead of tiles. */
 	fun largeFolderText(ctx: Context) = prefs(ctx).getBoolean("largeFolderText", false)
 	fun setLargeFolderText(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("largeFolderText", v).apply()
@@ -192,6 +198,22 @@ object Store {
 		prefs(ctx).edit().putString("learnedWords", o.toString()).apply()
 	}
 
+	/** Display-name aliases for Margin's own subjects (canonical name -> shown name), so built-in subjects can be renamed without changing what classify/learned words key on. */
+	fun subjectAliases(ctx: Context): Map<String, String> {
+		val out = LinkedHashMap<String, String>()
+		try {
+			val o = JSONObject(prefs(ctx).getString("subjectAliases", "{}"))
+			for (k in o.keys()) out[k] = o.getString(k)
+		} catch (_: Throwable) { }
+		return out
+	}
+
+	fun setSubjectAliases(ctx: Context, m: Map<String, String>) {
+		val o = JSONObject()
+		for ((k, v) in m) o.put(k, v)
+		prefs(ctx).edit().putString("subjectAliases", o.toString()).apply()
+	}
+
 	fun put(ctx: Context, b: Book) {
 		if (b.uri.contains("/notebooks/")) return // a notebook is not a book of the Library
 		val list = books(ctx)
@@ -204,6 +226,45 @@ object Store {
 		books(ctx).removeAll { it.key == key }
 		saveBooks(ctx)
 		thumb(ctx, key).delete()
+	}
+
+	/**
+	 * Renames a book as Margin knows it: stored name and key ("name|size") change, and everything
+	 * keyed on the old ones follows — cover thumb file, notebooks' bookKey, "nbFor:" links and
+	 * "marks:" entries. The file on the tablet is not touched (its uri stays the same, so opening
+	 * the book is unaffected). Returns false without changing anything if another book already
+	 * has the new key.
+	 */
+	fun renameBook(ctx: Context, b: Book, newName: String): Boolean {
+		val oldKey = b.key
+		val oldName = b.name
+		val newKey = newName + "|" + b.size
+		if (newKey == oldKey) return false
+		val list = books(ctx)
+		if (list.any { it.key == newKey }) return false
+		val i = list.indexOfFirst { it.key == oldKey }
+		b.name = newName
+		b.key = newKey
+		if (i >= 0) list[i] = b
+		saveBooks(ctx)
+		try {
+			val oldT = thumb(ctx, oldKey)
+			val newT = thumb(ctx, newKey)
+			if (oldT.exists() && !newT.exists()) oldT.renameTo(newT)
+		} catch (_: Throwable) { }
+		val nbs = notebooks(ctx)
+		var nbChanged = false
+		for (nb in nbs) if (nb.bookKey == oldKey) { nb.bookKey = newKey; nbChanged = true }
+		if (nbChanged) setNotebooks(ctx, nbs)
+		val p = prefs(ctx)
+		val ed = p.edit()
+		for ((oldK, newK) in listOf("nbFor:" + oldName to "nbFor:" + newName, "nbFor:" + oldKey to "nbFor:" + newKey, "marks:" + oldName to "marks:" + newName)) {
+			val v = p.getString(oldK, null) ?: continue
+			ed.remove(oldK)
+			if (!p.contains(newK)) ed.putString(newK, v)
+		}
+		ed.apply()
+		return true
 	}
 
 	fun thumb(ctx: Context, key: String): File =
@@ -240,6 +301,15 @@ object Store {
 
 	fun defaultColour(ctx: Context) = prefs(ctx).getInt("colour", DAY)
 	fun setDefaultColour(ctx: Context, c: Int) = prefs(ctx).edit().putInt("colour", c).apply()
+
+	/* App theme (chrome/UI palette, not the page colour above).
+	 * Missing pref = LIGHT, so an upgrade keeps today's exact look. */
+	const val THEME_LIGHT = 0
+	const val THEME_DARK = 1
+	const val THEME_SYSTEM = 2
+
+	fun themeMode(ctx: Context) = prefs(ctx).getInt("themeMode", THEME_LIGHT).coerceIn(THEME_LIGHT, THEME_SYSTEM)
+	fun setThemeMode(ctx: Context, m: Int) = prefs(ctx).edit().putInt("themeMode", m.coerceIn(THEME_LIGHT, THEME_SYSTEM)).apply()
 
 	fun hideBars(ctx: Context) = prefs(ctx).getBoolean("hideBars", true)
 	fun setHideBars(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("hideBars", v).apply()
@@ -663,6 +733,10 @@ object Store {
 	fun notebookFor(ctx: Context, bookName: String): String? = prefs(ctx).getString("nbFor:" + bookName, null)
 	fun setNotebookFor(ctx: Context, bookName: String, id: String) = prefs(ctx).edit().putString("nbFor:" + bookName, id).apply()
 
+	/** Whether the user has been asked where notebooks are saved (at first notebook creation). */
+	fun notebookStorageAsked(ctx: Context) = prefs(ctx).getBoolean("nbStorageAsked", false)
+	fun setNotebookStorageAsked(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("nbStorageAsked", v).apply()
+
 	/** Notebook paper: 0 plain, 1 lined, 2 dotted, 3 squared. */
 	fun paper(ctx: Context) = prefs(ctx).getInt("paper", 1)
 	fun setPaper(ctx: Context, v: Int) = prefs(ctx).edit().putInt("paper", v).apply()
@@ -689,10 +763,6 @@ object Store {
 
 	fun notebookWidth(ctx: Context) = prefs(ctx).getFloat("nbW", 0.45f)
 	fun setNotebookWidth(ctx: Context, v: Float) = prefs(ctx).edit().putFloat("nbW", v).apply()
-
-	/** Highlighter: a line down the margin highlights the lines beside it. */
-	fun marginHighlight(ctx: Context) = prefs(ctx).getBoolean("marginHl", true)
-	fun setMarginHighlight(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("marginHl", v).apply()
 
 	/** Places in a book that were taken into a notebook (small corner marks on the page). */
 	class Mark(val page: Int, val rect: android.graphics.RectF, val nb: String, val nbPage: Int, val nbY: Float)

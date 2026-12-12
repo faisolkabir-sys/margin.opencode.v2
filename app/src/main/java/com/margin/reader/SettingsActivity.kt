@@ -21,9 +21,19 @@ class SettingsActivity : Activity() {
 	private var notebookCardView: LinearLayout? = null
 	private var notebookSectionView: LinearLayout? = null
 	private var notebookScrolled = false
+	/** Scroll position to restore after recreate() (theme change). */
+	private var restoreScrollY = 0
+
+	override fun onSaveInstanceState(out: Bundle) {
+		super.onSaveInstanceState(out)
+		out.putInt("scrollY", scrollView?.scrollY ?: 0)
+	}
 
 	override fun onCreate(saved: Bundle?) {
 		super.onCreate(saved)
+		val appliedDark = Ui.applyTheme(this)
+		if (appliedDark) setTheme(R.style.MarginThemeDark)
+		restoreScrollY = saved?.getInt("scrollY", 0) ?: 0
 		val c = this
 		val root = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; fitsSystemWindows = true; setBackgroundColor(Ui.GROUND) }
 		val top = LinearLayout(c).apply {
@@ -128,6 +138,7 @@ class SettingsActivity : Activity() {
 
 		// One fixed order for every entry point. Opening from a notebook's menu
 		// (notebook_section) scrolls to Notebooks below instead of reordering.
+		body.addView(appearanceSection())
 		body.addView(annotationToolsSection())
 		body.addView(readingSection())
 		val nbWrap = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
@@ -143,6 +154,28 @@ class SettingsActivity : Activity() {
 		body.addView(aboutSection())
 
 		if (notebookSectionFirst && !notebookScrolled) { notebookScrolled = true; scrollToNotebooks() }
+		if (restoreScrollY > 0) {
+			val y = restoreScrollY; restoreScrollY = 0
+			scrollView?.post { scrollView?.scrollTo(0, y) }
+		}
+	}
+
+	/** App theme: Light/Dark/System. Picking recreates this screen at once (scroll kept);
+	 *  Library and the reader recreate on resume when they see the palette changed. */
+	private fun appearanceSection(): LinearLayout {
+		val c = this
+		val wrap = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+		wrap.addView(header("APPEARANCE"))
+		val box = card()
+		box.addView(Ui.text(c, "App theme", 14f).apply { setPadding(0, Ui.dp(c, 8f), 0, Ui.dp(c, 8f)) })
+		box.addView(Sheets.segment(c, arrayOf("Light", "Dark", "System"), Store.themeMode(c)) {
+			Store.setThemeMode(c, it)
+			Ui.applyTheme(c)
+			recreate()
+		})
+		box.addView(Ui.text(c, "System follows the device's light/dark setting. This recolours the app's chrome only — the default page colour in Reading is a separate setting for PDF pages.", 12.5f, Ui.MUTED).apply { setPadding(0, Ui.dp(c, 8f), 0, 0) })
+		wrap.addView(box)
+		return wrap
 	}
 
 	/** Notebook-menu entry: scroll to the Notebooks card and flash it briefly. */
@@ -164,7 +197,6 @@ class SettingsActivity : Activity() {
 		val wrap = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
 		wrap.addView(header("READING"))
 		val box = card()
-		box.addView(Sheets.switchRow(c, "Highlighter: a line down the margin highlights the lines beside it", Store.marginHighlight(c)) { Store.setMarginHighlight(c, it) })
 		box.addView(Ui.text(c, "Page slider", 14f).apply { setPadding(0, Ui.dp(c, 8f), 0, Ui.dp(c, 8f)) })
 		box.addView(Sheets.segment(c, arrayOf("Horizontal (bottom)", "Vertical (right edge)"), if (Store.sliderVertical(c)) 1 else 0) { Store.setSliderVertical(c, it == 1) })
 		box.addView(Ui.text(c, "Tool dock position", 14f).apply { setPadding(0, Ui.dp(c, 12f), 0, Ui.dp(c, 8f)) })
@@ -202,6 +234,8 @@ class SettingsActivity : Activity() {
 		wrap.addView(header("LIBRARY, STORAGE & PERFORMANCE"))
 		val sv = card()
 		sv.addView(Sheets.switchRow(c, "Find new PDFs when Margin opens (Library → ↻ does it any time)", Store.autoScan(c)) { Store.setAutoScan(c, it) })
+		sv.addView(Sheets.switchRow(c, "Sort PDFs by subject automatically", Store.subjectsOn(c)) { Store.setSubjectsOn(c, it) })
+		sv.addView(Ui.text(c, "Off: the Subjects tab stays empty until you turn this on (or tap Turn on there). Margin reads each PDF once, in the background.", 12.5f, Ui.MUTED).apply { setPadding(0, 0, 0, Ui.dp(c, 10f)) })
 		sv.addView(Ui.text(c, "Initial preview batch (pages)", 14f).apply { setPadding(0, Ui.dp(c, 8f), 0, Ui.dp(c, 8f)) })
 		val batches = listOf(30, 60, 100)
 		sv.addView(Sheets.segment(c, batches.map { it.toString() }.toTypedArray(), batches.indexOf(Store.initialRenderBatch(c)).coerceAtLeast(0)) { Store.setInitialRenderBatch(c, batches[it]) })

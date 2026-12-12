@@ -37,7 +37,7 @@ object Tools {
 		var editing: Surface? = null // null: the main screen (bottom bar + shortcuts)
 		var show: () -> Unit = {}
 
-		val dlg = object : Dialog(a, R.style.MarginTheme) {
+		val dlg = object : Dialog(a, Ui.activityStyle(a)) {
 			@Deprecated("Deprecated in Java")
 			override fun onBackPressed() { if (editing != null) { editing = null; show() } else dismiss() }
 		}
@@ -175,7 +175,7 @@ object Tools {
 	/** An active tool: [icon] Label ×. Long-press starts dragging it. */
 	private fun chip(c: Context, id: String, remove: () -> Unit, drag: (View) -> Unit): View = LinearLayout(c).apply {
 		orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; minimumHeight = Ui.dp(c, 44f)
-		background = Ui.ripple(Ui.round(Color.WHITE, Ui.dpf(c, 22f), Ui.dp(c, 1f), Ui.LINE), Ui.dpf(c, 22f))
+		background = Ui.ripple(Ui.round(Ui.CARD, Ui.dpf(c, 22f), Ui.dp(c, 1f), Ui.LINE), Ui.dpf(c, 22f))
 		setPadding(Ui.dp(c, 12f), 0, 0, 0)
 		addView(ImageView(c).apply {
 			setImageResource(Store.itemIcon(id)); imageTintList = ColorStateList.valueOf(Ui.INK)
@@ -209,7 +209,7 @@ object Tools {
 		}, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
 		addView(TextView(c).apply {
 			text = "+"; textSize = 14f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; includeFontPadding = false
-			background = Ui.round(Ui.ACCENT, Ui.dpf(c, 11f))
+			background = Ui.round(Ui.ACCENT_FILL, Ui.dpf(c, 11f))
 		}, FrameLayout.LayoutParams(Ui.dp(c, 22f), Ui.dp(c, 22f), Gravity.TOP or Gravity.END).apply { setMargins(0, Ui.dp(c, 6f), Ui.dp(c, 6f), 0) })
 	}
 

@@ -53,6 +53,17 @@ class LibraryActivity : Activity() {
 	private var scanAfterPerm = false
 	private val prepTried = HashSet<String>()
 	private val prepIo = Executors.newSingleThreadExecutor()
+	/** Harvested metas waiting to be written in one batch (Store.putAll) instead of a full books-JSON rewrite per book. Debounced 600 ms; flushed on destroy. */
+	private val pendingMeta = ArrayList<Book>()
+	private var pendingSince = 0L
+	private val flushMeta = Runnable {
+		pendingSince = 0L
+		if (pendingMeta.isNotEmpty()) { Store.putAll(this, ArrayList(pendingMeta)); pendingMeta.clear() }
+	}
+	/** Books whose harvest finished this session (even if it yielded nothing, e.g. a password PDF) — the Subjects progress banner counts these as read so it can always reach 100%. */
+	private val preparedKeys = HashSet<String>()
+	private var subjectsHintHidden = false
+	private var subjectsPromptHidden = false
 
 	private lateinit var search: EditText
 	private lateinit var cont: LinearLayout
@@ -76,6 +87,8 @@ class LibraryActivity : Activity() {
 
 	override fun onCreate(saved: Bundle?) {
 		super.onCreate(saved)
+		appliedDark = Ui.applyTheme(this)
+		if (appliedDark) setTheme(R.style.MarginThemeDark)
 		if (intent?.getBooleanExtra(EXTRA_EXIT, false) == true) { finishAndRemoveTask(); return }
 		tab = Store.libraryTab(this).let { if (it in TAB_ORDER) it else T_RECENT }
 		buildUi()
@@ -90,12 +103,27 @@ class LibraryActivity : Activity() {
 		if (i?.getBooleanExtra(EXTRA_PICK, false) == true) pickPdf()
 	}
 
+	/** False while the reader is in front — harvest completions then skip view-tree work (refresh on resume rebinds anyway). */
+	private var resumed = false
+
+	/** Dark palette in effect at onCreate; compared on resume (theme may have changed in Settings). */
+	private var appliedDark = false
+
 	override fun onResume() {
 		super.onResume()
+		if (Ui.isDark(this) != appliedDark) { Ui.applyTheme(this); recreate(); return }
+		resumed = true
 		refresh()
 	}
 
+	override fun onPause() {
+		resumed = false
+		super.onPause()
+	}
+
 	override fun onDestroy() {
+		main.removeCallbacks(flushMeta)
+		flushMeta.run()
 		io.shutdownNow()
 		prepIo.shutdownNow()
 		super.onDestroy()
@@ -121,12 +149,12 @@ class LibraryActivity : Activity() {
 		head.addView(Ui.icon(c, R.drawable.ic_refresh) { updateLibrary(false) }.apply { contentDescription = "Update library" })
 		head.addView(Ui.icon(c, R.drawable.ic_settings) { startActivity(Intent(c, SettingsActivity::class.java)) })
 		col.addView(head)
-		search = EditText(c).apply {
+		search = Ui.styleEditText(EditText(c)).apply {
 			hint = "Search your PDFs"
 			setSingleLine()
 			textSize = 15f
 			setTextColor(Ui.INK)
-			background = Ui.round(Ui.PANEL, Ui.dpf(c, 12f), Ui.dp(c, 1f), Ui.LINE)
+			background = Ui.round(Ui.CARD, Ui.dpf(c, 12f), Ui.dp(c, 1f), Ui.LINE)
 			setPadding(Ui.dp(c, 14f), Ui.dp(c, 10f), Ui.dp(c, 14f), Ui.dp(c, 10f))
 			setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_search, 0, 0, 0)
 			compoundDrawablePadding = Ui.dp(c, 10f)
@@ -171,7 +199,7 @@ class LibraryActivity : Activity() {
 		val open = LinearLayout(c).apply {
 			orientation = LinearLayout.HORIZONTAL
 			gravity = Gravity.CENTER_VERTICAL
-			background = Ui.ripple(Ui.round(Ui.ACCENT, Ui.dpf(c, 26f)), Ui.dpf(c, 26f))
+			background = Ui.ripple(Ui.round(Ui.ACCENT_FILL, Ui.dpf(c, 26f)), Ui.dpf(c, 26f))
 			setPadding(Ui.dp(c, 18f), 0, Ui.dp(c, 22f), 0)
 			elevation = Ui.dpf(c, 3f)
 			addView(ImageView(c).apply { setImageResource(R.drawable.ic_open) }, LinearLayout.LayoutParams(Ui.dp(c, 24f), Ui.dp(c, 24f)).apply { rightMargin = Ui.dp(c, 8f) })
@@ -214,7 +242,7 @@ class LibraryActivity : Activity() {
 		}
 		val img = ImageView(c).apply {
 			scaleType = ImageView.ScaleType.CENTER_CROP
-			background = Ui.round(Color.WHITE, Ui.dpf(c, 4f), 1, Ui.LINE)
+			background = Ui.round(Ui.CARD, Ui.dpf(c, 4f), 1, Ui.LINE)
 		}
 		card.addView(img, LinearLayout.LayoutParams(Ui.dp(c, 58f), Ui.dp(c, 78f)).apply { rightMargin = Ui.dp(c, 14f) })
 		loadThumb(b.key, img)
@@ -249,7 +277,7 @@ class LibraryActivity : Activity() {
 			filter.isNotEmpty() && (tab == T_FOLDERS || tab == T_SUBJECTS) && g == null -> showGrid(all.sortedBy { it.name.lowercase() }, "")
 			tab == T_FOLDERS && g != null -> showGrid(all.filter { (Shelf.folderOf(it).ifEmpty { OTHER_PLACES }) == g }.sortedBy { it.name.lowercase() }, "This folder is empty now.", g)
 			tab == T_FOLDERS -> showFolders()
-			g != null -> { val cs = Store.subjects(this); val lw = Store.learnedWords(this); showGrid(all.filter { Shelf.subjectOf(it, cs, lw) == g }.sortedBy { it.name.lowercase() }, "No PDFs in $g now.", g, notebooksIn(g)) }
+			g != null -> { val cs = Store.subjects(this); val lw = Store.learnedWords(this); val al = Store.subjectAliases(this); showGrid(all.filter { Shelf.subjectOf(it, cs, lw, al, Store.subjectsOn(this)) == g }.sortedBy { it.name.lowercase() }, "No PDFs in $g now.", g, notebooksIn(g)) }
 			else -> showSubjects()
 		}
 	}
@@ -301,7 +329,7 @@ class LibraryActivity : Activity() {
 		val line = (cv as? LinearLayout) ?: LinearLayout(c).apply {
 			orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
 			setPadding(Ui.dp(c, 4f), Ui.dp(c, 4f), Ui.dp(c, 4f), Ui.dp(c, 4f))
-			addView(ImageView(c).apply { scaleType = ImageView.ScaleType.CENTER_CROP; background = Ui.round(Color.WHITE, Ui.dpf(c, 4f), 1, Ui.LINE); setPadding(1, 1, 1, 1) },
+			addView(ImageView(c).apply { scaleType = ImageView.ScaleType.CENTER_CROP; background = Ui.round(Ui.CARD, Ui.dpf(c, 4f), 1, Ui.LINE); setPadding(1, 1, 1, 1) },
 				LinearLayout.LayoutParams(Ui.dp(c, 44f), Ui.dp(c, 58f)).apply { rightMargin = Ui.dp(c, 14f) })
 			addView(LinearLayout(c).apply {
 				orientation = LinearLayout.VERTICAL
@@ -326,7 +354,7 @@ class LibraryActivity : Activity() {
 		val card = (cv as? LinearLayout) ?: LinearLayout(c).apply {
 			orientation = LinearLayout.VERTICAL
 			val w = ((parent?.width ?: 0) / maxOf(1, (parent as? GridView)?.numColumns ?: 3))
-			val frame = FrameLayout(c).apply { background = Ui.round(Color.WHITE, Ui.dpf(c, 6f), 1, Ui.LINE) }
+			val frame = FrameLayout(c).apply { background = Ui.round(Ui.CARD, Ui.dpf(c, 6f), 1, Ui.LINE) }
 			frame.addView(ImageView(c).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setPadding(1, 1, 1, 1) }, Ui.flp(Ui.MATCH, Ui.MATCH, Gravity.NO_GRAVITY))
 			frame.addView(ImageView(c).apply { setImageResource(R.drawable.ic_star_on); visibility = View.GONE },
 				FrameLayout.LayoutParams(Ui.dp(c, 22f), Ui.dp(c, 22f), Gravity.TOP or Gravity.END).apply { setMargins(0, Ui.dp(c, 6f), Ui.dp(c, 6f), 0) })
@@ -344,9 +372,9 @@ class LibraryActivity : Activity() {
 		(frame.getChildAt(2) as ProgressLine).set(b.progress)
 		val badge = frame.getChildAt(3) as TextView
 		when {
-			b.isMissing -> { badge.text = "File missing"; badge.background = Ui.round(0xFFB3261E.toInt(), Ui.dpf(c, 9f)); badge.visibility = View.VISIBLE }
+			b.isMissing -> { badge.text = "File missing"; badge.background = Ui.round(Ui.DANGER, Ui.dpf(c, 9f)); badge.visibility = View.VISIBLE }
 			b.isFinished -> { badge.text = "Finished"; badge.background = Ui.round(0xFF2E9E5B.toInt(), Ui.dpf(c, 9f)); badge.visibility = View.VISIBLE }
-			b.isNew -> { badge.text = "New"; badge.background = Ui.round(Ui.ACCENT, Ui.dpf(c, 9f)); badge.visibility = View.VISIBLE }
+			b.isNew -> { badge.text = "New"; badge.background = Ui.round(Ui.ACCENT_FILL, Ui.dpf(c, 9f)); badge.visibility = View.VISIBLE }
 			else -> badge.visibility = View.GONE
 		}
 		(card.getChildAt(1) as TextView).text = Files.prettyName(b.name)
@@ -359,13 +387,14 @@ class LibraryActivity : Activity() {
 	}
 
 	private fun bookMenu(anchor: View, b: Book) {
-		val m = PopupMenu(this, anchor)
+		val m = PopupMenu(Ui.popupContext(this), anchor)
 		m.menu.add(0, 1, 0, if (b.fav) "Remove from Favourites" else "Add to Favourites")
 		m.menu.add(0, 3, 1, if (b.isFinished) "Mark as not finished" else "Mark as finished")
-		val scored = Shelf.subjectScored(b, Store.subjects(this), Store.learnedWords(this))
+		val scored = Shelf.subjectScored(b, Store.subjects(this), Store.learnedWords(this), Store.subjectAliases(this), Store.subjectsOn(this))
 		val why = if (scored.why.isNotEmpty()) " (" + scored.why.take(3).joinToString(", ") + ")" else ""
 		m.menu.add(0, 4, 2, "Subject: " + scored.subject + why + " — move to…")
-		m.menu.add(0, 2, 3, "Remove from Library")
+		m.menu.add(0, 5, 3, "Rename…")
+		m.menu.add(0, 2, 4, "Remove from Library")
 		m.setOnMenuItemClickListener { item ->
 			when (item.itemId) {
 				1 -> { b.fav = !b.fav; Store.put(this, b) }
@@ -374,6 +403,7 @@ class LibraryActivity : Activity() {
 					if (b.isFinished) { b.finished = false; if (b.pages > 1 && b.page >= b.pages - 1) b.page = 0 } else b.finished = true
 					Store.put(this, b)
 				}
+				5 -> renameBookDialog(b)
 				2 -> {
 					Store.remove(this, b.key)
 					try { contentResolver.releasePersistableUriPermission(Uri.parse(b.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Throwable) { }
@@ -383,6 +413,26 @@ class LibraryActivity : Activity() {
 			true
 		}
 		m.show()
+	}
+
+	/** Renames a PDF as Margin knows it (stored name/key and every link to them — see Store.renameBook). The file itself is not moved or renamed on the tablet. */
+	private fun renameBookDialog(b: Book) {
+		val c = this
+		val e = Ui.styleEditText(EditText(c)).apply { hint = "The file itself is not renamed"; setText(Files.prettyName(b.name)); setSingleLine() }
+		val pad = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; setPadding(Ui.dp(c, 20f), Ui.dp(c, 8f), Ui.dp(c, 20f), 0); addView(e) }
+		android.app.AlertDialog.Builder(c, Ui.dialogStyle(c))
+			.setTitle("Rename PDF")
+			.setView(pad)
+			.setPositiveButton("Rename") { _, _ ->
+				val nm = e.text.toString().trim().removeSuffix(".pdf").removeSuffix(".PDF")
+				if (nm.isEmpty()) return@setPositiveButton
+				val newName = if (b.name.endsWith(".pdf", true)) nm + ".pdf" else nm
+				if (newName == b.name) return@setPositiveButton
+				if (Store.renameBook(c, b, newName)) showBody()
+				else Toast.makeText(c, "A book with that name is already in the Library", Toast.LENGTH_SHORT).show()
+			}
+			.setNegativeButton("Cancel", null)
+			.show()
 	}
 
 	private fun empty(s: String): View = Ui.text(this, s, 14.5f, Ui.MUTED).apply {
@@ -410,7 +460,7 @@ class LibraryActivity : Activity() {
 			rows.add(section("Browse a folder"))
 			for (x in folders) rows.add(row(c, R.drawable.ic_folder, x.name) { enterFolder(x) }.apply {
 				setOnLongClickListener {
-					val m = PopupMenu(c, this)
+					val m = PopupMenu(Ui.popupContext(c), this)
 					m.menu.add("Remove this folder")
 					m.setOnMenuItemClickListener {
 						Store.removeFolder(c, x.uri)
@@ -451,38 +501,95 @@ class LibraryActivity : Activity() {
 		setPadding(Ui.dp(context, 4f), Ui.dp(context, 18f), 0, Ui.dp(context, 6f))
 	}
 
-	/** " · 12 · 3 new · 40%" for a group of books. */
+	/** " · 12 · 3 new" for a group of books. (The "% read" segment was removed everywhere by user decision.) */
 	private fun groupInfo(l: List<Book>): String {
 		var s = "  ·  " + l.size
 		val n = l.count { it.isNew }
 		if (n > 0) s += " · $n new"
-		val read = l.filter { it.pages > 0 }
-		if (read.isNotEmpty()) s += " · " + Math.round(read.map { it.progress }.average() * 100) + "% read"
 		return s
 	}
 
 	/* ---------- Subjects ---------- */
 
+	/** A book counts as read for the progress banner once its harvest landed (marked meta) or finished this session without words (password/unreadable). */
+	private fun harvestDone(b: Book) = b.meta.startsWith(Shelf.META_MARK) || b.key in preparedKeys
+
+	private fun pendingHarvest(): Int = Store.books(this).count { !it.isMissing && !harvestDone(it) }
+
+	/** Subjects-tab prompt shown while subject sorting is off (fresh installs): nothing is harvested or populated until the user turns it on here or in Settings. */
+	private fun subjectsPromptCard(): View {
+		val c = this
+		val card = LinearLayout(c).apply {
+			orientation = LinearLayout.VERTICAL
+			background = Ui.round(Ui.PANEL, Ui.dpf(c, 14f), Ui.dp(c, 1f), Ui.LINE)
+			setPadding(Ui.dp(c, 16f), Ui.dp(c, 14f), Ui.dp(c, 16f), Ui.dp(c, 12f))
+		}
+		card.addView(Ui.text(c, "Sort PDFs by subject?", 15f, Ui.INK, Ui.SANS_MEDIUM))
+		card.addView(Ui.text(c, "Margin can read each PDF’s title, contents and first pages and sort your library into subjects (Surgery, Medicine, Anatomy…). It runs once per PDF in the background and can be turned off anytime in Settings.", 13f, Ui.MUTED).apply { setPadding(0, Ui.dp(c, 6f), 0, 0) })
+		val foot = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL or Gravity.END }
+		foot.addView(Ui.button(c, "Not now", false) { subjectsPromptHidden = true; showBody() })
+		foot.addView(Ui.button(c, "Turn on", true) { Store.setSubjectsOn(c, true); showBody() }, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { leftMargin = Ui.dp(c, 10f) })
+		card.addView(foot, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { topMargin = Ui.dp(c, 12f) })
+		return LinearLayout(c).apply {
+			orientation = LinearLayout.VERTICAL
+			setPadding(0, Ui.dp(c, 10f), 0, Ui.dp(c, 12f))
+			addView(card)
+		}
+	}
+
+	/** Subjects-tab banner while Margin is still reading PDFs to sort them: explains the wait and shows how far it has got. "Got it" hides it for this session. */
+	private fun subjectsBanner(done: Int, total: Int): View {
+		val c = this
+		val frac = if (total > 0) done.toFloat() / total else 0f
+		val card = LinearLayout(c).apply {
+			orientation = LinearLayout.VERTICAL
+			background = Ui.round(Ui.PANEL, Ui.dpf(c, 14f), Ui.dp(c, 1f), Ui.LINE)
+			setPadding(Ui.dp(c, 16f), Ui.dp(c, 14f), Ui.dp(c, 16f), Ui.dp(c, 12f))
+		}
+		card.addView(Ui.text(c, "Sorting your PDFs by subject", 15f, Ui.INK, Ui.SANS_MEDIUM))
+		card.addView(Ui.text(c, "Margin reads each PDF’s contents and first pages to place it. A large library can take a few minutes — books move into their subjects as they are read.", 13f, Ui.MUTED).apply { setPadding(0, Ui.dp(c, 6f), 0, 0) })
+		card.addView(ProgressLine(c, frac), LinearLayout.LayoutParams(Ui.MATCH, Ui.dp(c, 4f)).apply { topMargin = Ui.dp(c, 10f) })
+		val foot = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+		foot.addView(Ui.text(c, done.toString() + " of " + total + " read", 12.5f, Ui.MUTED), Ui.lp(0, Ui.WRAP, 1f))
+		foot.addView(Ui.text(c, "Got it", 13.5f, Ui.ACCENT, Ui.SANS_MEDIUM).apply {
+			gravity = Gravity.CENTER; minimumHeight = Ui.dp(c, 40f)
+			setPadding(Ui.dp(c, 12f), 0, Ui.dp(c, 12f), 0)
+			background = Ui.ripple(null, Ui.dpf(c, 10f)); isClickable = true
+			setOnClickListener { subjectsHintHidden = true; showBody() }
+		})
+		card.addView(foot, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { topMargin = Ui.dp(c, 4f) })
+		return LinearLayout(c).apply {
+			orientation = LinearLayout.VERTICAL
+			setPadding(0, Ui.dp(c, 10f), 0, Ui.dp(c, 12f))
+			addView(card)
+		}
+	}
+
 	private fun showSubjects() {
 		val c = this
 		val cs = Store.subjects(c)
 		val lw = Store.learnedWords(c)
+		val al = Store.subjectAliases(c)
+		val subjectsOn = Store.subjectsOn(c)
 		val books = Store.books(c).toList()
 		// Read the words inside PDFs not looked at yet, so they can be sorted better.
-		for (b in books) prepare(b)
-		val by = books.groupBy { Shelf.subjectOf(it, cs, lw) }
+		if (subjectsOn) for (b in books) prepare(b)
+		val by = books.groupBy { Shelf.subjectOf(it, cs, lw, al, subjectsOn) }
 		val rows = ArrayList<View>()
 		if (books.isEmpty()) rows.add(empty("No PDFs yet. Tap ↻ to find the PDFs on this tablet; Margin sorts them by subject."))
-		val names = Shelf.allSubjects(cs).filter { by.containsKey(it) } + by.keys.filter { it !in Shelf.allSubjects(cs) }
+		val hsTotal = books.count { !it.isMissing }
+		val hsDone = books.count { !it.isMissing && harvestDone(it) }
+		if (!subjectsOn && !subjectsPromptHidden) rows.add(subjectsPromptCard())
+		if (subjectsOn && hsTotal > 0 && hsDone < hsTotal && !subjectsHintHidden) rows.add(subjectsBanner(hsDone, hsTotal))
+		val names = Shelf.allSubjects(cs, al).filter { by.containsKey(it) } + by.keys.filter { it !in Shelf.allSubjects(cs, al) }
 		for (name in names.sortedWith(compareBy({ it == Shelf.OTHER }, { -(by[it]?.size ?: 0) }))) {
 			val l = by[name] ?: continue
-			val mine = cs.any { it.name == name }
 			rows.add(row(c, R.drawable.ic_folder, name + groupInfo(l)) { group = name; showBody() }.apply {
-				if (mine) setOnLongClickListener { subjectMenu(this, name); true }
+				setOnLongClickListener { subjectMenu(this, name); true }
 			})
 		}
 		val sug = Shelf.suggestions(by[Shelf.OTHER] ?: emptyList())
-		if (sug.isNotEmpty()) {
+		if (subjectsOn && sug.isNotEmpty()) {
 			rows.add(section("Ideas from the PDFs in Other — tap to make a subject"))
 			for ((w, n) in sug) rows.add(row(c, R.drawable.ic_plus, w.replaceFirstChar { it.uppercase() } + "  ·  $n PDFs") {
 				newSubject(w.replaceFirstChar { it.uppercase() }, w)
@@ -526,36 +633,130 @@ class LibraryActivity : Activity() {
 	}
 
 	private fun subjectMenu(anchor: View, name: String) {
-		val m = PopupMenu(this, anchor)
-		m.menu.add(0, 1, 0, "Change its words…")
-		m.menu.add(0, 2, 1, "Delete this subject")
+		val m = PopupMenu(Ui.popupContext(this), anchor)
+		val cust = Store.subjects(this).firstOrNull { it.name == name }
+		if (cust == null) {
+			// Margin's own subject: name is its display name — renameable via alias (the canonical name classify uses never changes).
+			m.menu.add(0, 1, 0, "Rename…")
+			m.setOnMenuItemClickListener {
+				renameBuiltinSubject(Shelf.canonicalSubject(name, Store.subjectAliases(this)))
+				true
+			}
+			m.show()
+			return
+		}
+		m.menu.add(0, 1, 0, "Rename…")
+		m.menu.add(0, 2, 1, "Change its words…")
+		m.menu.add(0, 3, 2, "Delete this subject")
+		val s = cust
 		m.setOnMenuItemClickListener { item ->
-			val l = Store.subjects(this)
-			val s = l.firstOrNull { it.name == name } ?: return@setOnMenuItemClickListener true
-			if (item.itemId == 1) newSubject(s.name, s.words.joinToString(", "), s)
-			else {
-				l.remove(s); Store.setSubjects(this, l)
-				for (b in Store.books(this)) if (b.subjectManual && b.subject == name) { b.subjectManual = false; b.subject = "" }
-				Store.putAll(this, emptyList())
-				showBody()
+			when (item.itemId) {
+				1 -> renameSubject(s)
+				2 -> newSubject(s.name, s.words.joinToString(", "), s)
+				else -> {
+					val l = Store.subjects(this)
+					l.remove(s); Store.setSubjects(this, l)
+					for (b in Store.books(this)) if (b.subjectManual && b.subject == name) { b.subjectManual = false; b.subject = "" }
+					Store.putAll(this, emptyList())
+					showBody()
+				}
 			}
 			true
 		}
 		m.show()
 	}
 
+	/** Renames one of Margin's own subjects by storing a display alias. Hand-placed books and subject notebooks named after it follow; classify/learned words keep keying on the canonical name. */
+	private fun renameBuiltinSubject(canonical: String) {
+		val c = this
+		val aliases0 = Store.subjectAliases(c)
+		val current = aliases0[canonical] ?: canonical
+		val e = Ui.styleEditText(EditText(c)).apply { hint = "Name, e.g. General Surgery"; setText(current); setSingleLine() }
+		val pad = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; setPadding(Ui.dp(c, 20f), Ui.dp(c, 8f), Ui.dp(c, 20f), 0); addView(e) }
+		android.app.AlertDialog.Builder(c, Ui.dialogStyle(c))
+			.setTitle("Rename subject")
+			.setView(pad)
+			.setPositiveButton("Rename") { _, _ ->
+				val nm = e.text.toString().trim()
+				if (nm.isEmpty() || nm.equals(current, true)) return@setPositiveButton
+				val taken = Shelf.allSubjects(Store.subjects(c), aliases0).any { it.equals(nm, true) && !it.equals(current, true) } ||
+					Shelf.BUILTIN.any { it.first.equals(nm, true) && it.first != canonical }
+				if (taken) {
+					Toast.makeText(c, "That name already belongs to a subject", Toast.LENGTH_SHORT).show()
+					return@setPositiveButton
+				}
+				val aliases = Store.subjectAliases(c).toMutableMap()
+				aliases[canonical] = nm
+				Store.setSubjectAliases(c, aliases)
+				var changed = false
+				for (b in Store.books(c)) if (b.subjectManual && (b.subject == canonical || b.subject == current)) { b.subject = nm; changed = true }
+				if (changed) Store.putAll(c, emptyList())
+				val nbs = Store.notebooks(c)
+				var nbChanged = false
+				for (nb in nbs) {
+					if (nb.folder.equals(canonical, true) || nb.folder.equals(current, true)) { nb.folder = nm; nbChanged = true }
+					if (nb.subject && (nb.name.equals(canonical, true) || nb.name.equals(current, true))) { nb.name = nm; nbChanged = true }
+				}
+				if (nbChanged) Store.setNotebooks(c, nbs)
+				showBody()
+			}
+			.setNegativeButton("Cancel", null)
+			.show()
+	}
+
+	/** Renames a subject the user made: the subject itself, hand-placed books, learned words, and subject notebooks named after it. Empty or duplicate (case-insensitive) names are refused. */
+	private fun renameSubject(s: Store.Subject) {
+		val c = this
+		val e = Ui.styleEditText(EditText(c)).apply { hint = "Name, e.g. Cardiology"; setText(s.name); setSingleLine() }
+		val pad = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; setPadding(Ui.dp(c, 20f), Ui.dp(c, 8f), Ui.dp(c, 20f), 0); addView(e) }
+		android.app.AlertDialog.Builder(c, Ui.dialogStyle(c))
+			.setTitle("Rename subject")
+			.setView(pad)
+			.setPositiveButton("Rename") { _, _ ->
+				val nm = e.text.toString().trim()
+				if (nm.isEmpty() || nm.equals(s.name, true)) return@setPositiveButton
+				val l = Store.subjects(c)
+				if (l.any { it.name.equals(nm, true) && it.name != s.name }) {
+					Toast.makeText(c, "That subject already exists", Toast.LENGTH_SHORT).show()
+					return@setPositiveButton
+				}
+				if (Shelf.BUILTIN.any { it.first.equals(nm, true) } || Shelf.allSubjects(l, Store.subjectAliases(c)).any { it.equals(nm, true) && !it.equals(s.name, true) }) {
+					Toast.makeText(c, "That name already belongs to a subject", Toast.LENGTH_SHORT).show()
+					return@setPositiveButton
+				}
+				val i = l.indexOfFirst { it.name == s.name }
+				if (i < 0) return@setPositiveButton
+				l[i] = Store.Subject(nm, s.words)
+				Store.setSubjects(c, l)
+				for (b in Store.books(c)) if (b.subjectManual && b.subject == s.name) b.subject = nm
+				Store.putAll(c, emptyList())
+				val lw = Store.learnedWords(c).toMutableMap()
+				lw.remove(s.name)?.let { lw[nm] = it; Store.setLearnedWords(c, lw) }
+				val nbs = Store.notebooks(c)
+				var nbChanged = false
+				for (nb in nbs) {
+					if (nb.folder.equals(s.name, true)) { nb.folder = nm; nbChanged = true }
+					if (nb.subject && nb.name.equals(s.name, true)) { nb.name = nm; nbChanged = true }
+				}
+				if (nbChanged) Store.setNotebooks(c, nbs)
+				showBody()
+			}
+			.setNegativeButton("Cancel", null)
+			.show()
+	}
+
 	/** Makes (or changes) a subject: its name and the words in PDF names that belong to it. */
 	private fun newSubject(name: String, words: String, old: Store.Subject? = null) {
 		val c = this
-		val n = EditText(c).apply { hint = "Name, e.g. Cardiology"; setText(name); setSingleLine() }
-		val w = EditText(c).apply { hint = "Words in the PDF names, e.g. cardio, heart, ecg"; setText(words) }
+		val n = Ui.styleEditText(EditText(c)).apply { hint = "Name, e.g. Cardiology"; setText(name); setSingleLine() }
+		val w = Ui.styleEditText(EditText(c)).apply { hint = "Words in the PDF names, e.g. cardio, heart, ecg"; setText(words) }
 		val col = LinearLayout(c).apply {
 			orientation = LinearLayout.VERTICAL
 			setPadding(Ui.dp(c, 20f), Ui.dp(c, 8f), Ui.dp(c, 20f), 0)
 			addView(n); addView(w)
 			addView(Ui.text(c, "PDFs whose name or title has one of these words go here. Your subjects come before Margin's own.", 12.5f, Ui.MUTED).apply { setPadding(0, Ui.dp(c, 8f), 0, 0) })
 		}
-		android.app.AlertDialog.Builder(c, R.style.MarginDialog)
+		android.app.AlertDialog.Builder(c, Ui.dialogStyle(c))
 			.setTitle(if (old == null) "New subject" else "Change subject")
 			.setView(col)
 			.setPositiveButton("Save") { _, _ ->
@@ -579,9 +780,9 @@ class LibraryActivity : Activity() {
 	/** "Move to…": puts a PDF in a subject by hand (Margin never changes it after that). */
 	private fun moveTo(b: Book) {
 		val cs = Store.subjects(this)
-		val names = Shelf.allSubjects(cs)
+		val names = Shelf.allSubjects(cs, Store.subjectAliases(this))
 		val items = (listOf("Let Margin decide") + names + listOf("New subject…")).toTypedArray()
-		android.app.AlertDialog.Builder(this, R.style.MarginDialog)
+		android.app.AlertDialog.Builder(this, Ui.dialogStyle(this))
 			.setTitle(Files.prettyName(b.name))
 			.setItems(items) { _, i ->
 				when {
@@ -601,7 +802,8 @@ class LibraryActivity : Activity() {
 	/** Draws the cover and harvests the words inside the PDF (metadata, contents, first pages), once, in the background. */
 	private fun prepare(b: Book) {
 		val cover = Store.thumb(this, b.key)
-		if ((cover.exists() && b.meta.startsWith(Shelf.META_MARK)) || b.isMissing || !prepTried.add(b.key)) return
+		val hadCover = cover.exists()
+		if ((cover.exists() && b.meta.startsWith(Shelf.META_MARK)) || (!Store.subjectsOn(this) && cover.exists()) || b.isMissing || !prepTried.add(b.key)) return
 		val app = applicationContext
 		val key = b.key
 		try {
@@ -610,17 +812,24 @@ class LibraryActivity : Activity() {
 				main.post {
 					if (isFinishing) return@post
 					val x = Store.find(this, key) ?: return@post
-					val before = Shelf.subjectOf(x, Store.subjects(this), Store.learnedWords(this))
-					if (!words.isNullOrEmpty() && !x.meta.startsWith(Shelf.META_MARK)) { x.meta = words; Store.put(this, x) }
+					val subs = Store.subjects(this); val lw = Store.learnedWords(this); val al = Store.subjectAliases(this)
+					val before = Shelf.subjectOf(x, subs, lw, al, Store.subjectsOn(this)); val beforePending = if (tab == T_SUBJECTS && group == null) pendingHarvest() else -1; preparedKeys.add(x.key)
+					if (!words.isNullOrEmpty() && !x.meta.startsWith(Shelf.META_MARK)) {
+						x.meta = words
+						if (pendingSince == 0L) pendingSince = android.os.SystemClock.uptimeMillis()
+						pendingMeta.add(x)
+						val overdue = android.os.SystemClock.uptimeMillis() - pendingSince > 10000
+						main.removeCallbacks(flushMeta); main.postDelayed(flushMeta, if (overdue) 0 else 600)
+					}
 					thumbCache.remove(key)
-					if (cover.exists()) for (v in findImages(body)) if (v.tag == key) loadThumb(key, v)
-					if (tab == T_SUBJECTS && group == null && Shelf.subjectOf(x, Store.subjects(this), Store.learnedWords(this)) != before) scheduleRedraw()
+					if (resumed && !hadCover && cover.exists()) for (v in findImages(body)) if (v.tag == key) loadThumb(key, v)
+					if (tab == T_SUBJECTS && group == null && Shelf.subjectOf(x, subs, lw, al, Store.subjectsOn(this)) != before || (beforePending >= 0 && pendingHarvest() != beforePending)) scheduleRedraw()
 				}
 			}
 		} catch (_: Throwable) { }
 	}
 
-	private val redraw = Runnable { if (!isFinishing && tab == T_SUBJECTS && group == null) showBody() }
+	private val redraw = Runnable { if (!isFinishing && resumed && tab == T_SUBJECTS && group == null) showBody() }
 	private fun scheduleRedraw() { main.removeCallbacks(redraw); main.postDelayed(redraw, 1500) }
 
 	private fun findImages(v: View): List<ImageView> {
@@ -633,7 +842,11 @@ class LibraryActivity : Activity() {
 
 	/* ---------- Update library ---------- */
 
-	private fun hasStorage() = checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
+	/** Modern Android (API 34+, this app targets 34): READ_EXTERNAL_STORAGE is auto-denied without a dialog, so scanning asks for READ_MEDIA_DOCUMENTS instead. */
+	private fun hasStorage(): Boolean {
+		val perm = if (android.os.Build.VERSION.SDK_INT >= 34) android.Manifest.permission.READ_MEDIA_DOCUMENTS else android.Manifest.permission.READ_EXTERNAL_STORAGE
+		return checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED
+	}
 
 	/** Looks for every PDF on the tablet and adds the new ones to the Library. */
 	private fun updateLibrary(quiet: Boolean) {
@@ -641,7 +854,9 @@ class LibraryActivity : Activity() {
 		if (!hasStorage()) {
 			if (quiet) return
 			scanAfterPerm = true
-			requestPermissions(arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE, android.Manifest.permission.WRITE_EXTERNAL_STORAGE), REQ_PERM)
+			val perms = if (android.os.Build.VERSION.SDK_INT >= 34) arrayOf(android.Manifest.permission.READ_MEDIA_DOCUMENTS)
+				else arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE, android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+			requestPermissions(perms, REQ_PERM)
 			return
 		}
 		scanning = true
@@ -656,12 +871,12 @@ class LibraryActivity : Activity() {
 				val add = ArrayList<Book>()
 				val known = Store.books(this).associateBy { it.key }
 				for (f in found) {
-					val key = f.file.name + "|" + f.file.length()
+					val fname = f.name.ifEmpty { f.file.name }; val fsize = if (f.size >= 0) f.size else f.file.length(); val key = fname + "|" + fsize; val furi = f.uri.ifEmpty { Uri.fromFile(f.file).toString() }
 					val b = known[key]
-					if (b == null) add.add(Book(key, Uri.fromFile(f.file).toString(), f.file.name, f.file.length(), folder = f.folder))
+					if (b == null) add.add(Book(key, furi, fname, fsize, folder = f.folder))
 					else if (b.folder.isEmpty() || b.isMissing) {
 						b.folder = f.folder
-						if (b.isMissing) b.uri = Uri.fromFile(f.file).toString() // found again in a new place
+						if (b.isMissing || f.uri.isNotEmpty()) b.uri = furi // found again (new place, or now reachable via MediaStore)
 						add.add(b)
 					}
 				}
@@ -671,7 +886,7 @@ class LibraryActivity : Activity() {
 				Store.putAll(this, add)
 				val nNew = add.count { known[it.key] == null }
 				if (!quiet || nNew > 0) Toast.makeText(this,
-					if (found.isEmpty()) "No PDFs found. Margin may not be allowed to see the tablet's files."
+					if (found.isEmpty()) "No PDFs found. Margin may not be allowed to see the tablet's files — or pick a folder in Folders → Add a folder…"
 					else (if (nNew == 0) "No new PDFs" else "$nNew new PDF" + (if (nNew == 1) "" else "s") + " added") + " · " + found.size + " on this tablet",
 					Toast.LENGTH_LONG).show()
 				if (nNew > 0 && tab == T_RECENT) { tab = T_ALL; Store.setLibraryTab(this, tab) }
@@ -685,7 +900,7 @@ class LibraryActivity : Activity() {
 		if (requestCode != REQ_PERM || !scanAfterPerm) return
 		scanAfterPerm = false
 		if (hasStorage()) updateLibrary(false)
-		else Toast.makeText(this, "Margin needs to see the tablet's files to find PDFs. You can still use Open PDF.", Toast.LENGTH_LONG).show()
+		else Toast.makeText(this, "Margin needs permission to look for PDFs. You can also pick a folder in Folders → Add a folder…, or use Open PDF.", Toast.LENGTH_LONG).show()
 	}
 
 	private fun viewsAdapter(rows: List<View>) = object : BaseAdapter() {

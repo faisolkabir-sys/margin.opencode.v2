@@ -13,4 +13,28 @@
 	<style name="MarginDialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
 		<item name="android:colorAccent">@color/accent</item>
 	</style>
+	<!-- Dark variants: selected by Ui.dialogStyle/activityStyle/popupContext from the
+	     resolved theme choice, so a forced-Light user on a dark system still gets
+	     light dialogs (no values-night anywhere). -->
+	<style name="MarginThemeDark" parent="@android:style/Theme.Material.NoActionBar">
+		<item name="android:windowBackground">@color/ground_dark</item>
+		<item name="android:colorAccent">@color/accent_dark</item>
+		<item name="android:colorPrimary">@color/panel_dark</item>
+		<item name="android:colorPrimaryDark">@color/ground_dark</item>
+		<item name="android:statusBarColor">@color/ground_dark</item>
+		<item name="android:navigationBarColor">@color/panel_dark</item>
+		<item name="android:windowLightStatusBar">false</item>
+		<item name="android:textColorPrimary">@color/ink_dark</item>
+	</style>
+	<style name="MarginDialogDark" parent="@android:style/Theme.Material.Dialog.Alert">
+		<item name="android:colorAccent">@color/accent_dark</item>
+		<item name="android:windowBackground">@color/panel_dark</item>
+		<item name="android:textColorPrimary">@color/ink_dark</item>
+		<item name="android:colorBackground">@color/panel_dark</item>
+	</style>
+	<style name="MarginPopupDark" parent="@android:style/Theme.Material">
+		<item name="android:colorAccent">@color/accent_dark</item>
+		<item name="android:colorBackground">@color/panel_dark</item>
+		<item name="android:textColorPrimary">@color/ink_dark</item>
+	</style>
 </resources>

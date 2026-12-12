@@ -2,6 +2,7 @@ package com.margin.reader
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -11,25 +12,97 @@ import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.text.TextUtils
 import android.util.TypedValue
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/** The look from the approved canvas: warm paper colours, line icons, thin borders, no heavy shadows. */
+/** The look from the approved canvas: warm paper colours, line icons, thin borders, no heavy shadows.
+ *  App theme (THEME_PLAN.md): the tokens below are the active [Palette], resolved by
+ *  [applyTheme] from the user's Light/Dark/System choice ([Store.themeMode]). They are
+ *  `var`s, read fresh at every view construction — callers must not cache them across a
+ *  theme change; activities [android.app.Activity.recreate] instead. */
 object Ui {
-	const val GROUND = 0xFFE9E6DF.toInt()
-	const val PANEL = 0xFFF7F5F0.toInt()
-	const val INK = 0xFF1C1B19.toInt()
-	const val MUTED = 0xFF6B6862.toInt()
-	const val LINE = 0xFFD9D5CC.toInt()
-	const val ACCENT = 0xFF0F766E.toInt()
-	const val ACCENT_SOFT = 0x1F0F766E
-	const val MARK = 0xFFE07B39.toInt()
-	const val DARK_BAR = 0xF21C1B19.toInt()
+	data class Palette(
+		val ground: Int, val panel: Int, val card: Int,
+		val ink: Int, val muted: Int, val line: Int,
+		val accent: Int, val accentFill: Int, val accentSoft: Int,
+		val mark: Int, val danger: Int, val dangerOn: Int,
+		val rippleColor: Int, val bar: Int,
+	)
+
+	private val LIGHT = Palette(
+		ground = 0xFFE9E6DF.toInt(), panel = 0xFFF7F5F0.toInt(), card = 0xFFFFFFFF.toInt(),
+		ink = 0xFF1C1B19.toInt(), muted = 0xFF6B6862.toInt(), line = 0xFFD9D5CC.toInt(),
+		accent = 0xFF0F766E.toInt(), accentFill = 0xFF0F766E.toInt(), accentSoft = 0x1F0F766E,
+		mark = 0xFFE07B39.toInt(), danger = 0xFFB3261E.toInt(), dangerOn = 0xFFB3261E.toInt(),
+		rippleColor = 0x22000000, bar = 0xF21C1B19.toInt(),
+	)
+
+	/** Warm near-black, derived from the Night page colours (PageScrollView.setPageColour).
+	 *  [accent] (text/icons on a surface) lightens for contrast; [accentFill] (under white
+	 *  text) and [bar] (floats over the page) deliberately stay put. */
+	private val DARK = Palette(
+		ground = 0xFF1A1917.toInt(), panel = 0xFF242220.toInt(), card = 0xFF2E2B27.toInt(),
+		ink = 0xFFF1EDE3.toInt(), muted = 0xFFA8A29A.toInt(), line = 0xFF3D3A35.toInt(),
+		accent = 0xFF3EC6B0.toInt(), accentFill = 0xFF0F766E.toInt(), accentSoft = 0x333EC6B0,
+		mark = 0xFFE07B39.toInt(), danger = 0xFFB3261E.toInt(), dangerOn = 0xFFFF8A7A.toInt(),
+		rippleColor = 0x33FFFFFF, bar = 0xF21C1B19.toInt(),
+	)
+
+	private var pal: Palette = LIGHT
+
+	var GROUND: Int = LIGHT.ground
+	var PANEL: Int = LIGHT.panel
+	var CARD: Int = LIGHT.card
+	var INK: Int = LIGHT.ink
+	var MUTED: Int = LIGHT.muted
+	var LINE: Int = LIGHT.line
+	var ACCENT: Int = LIGHT.accent
+	var ACCENT_FILL: Int = LIGHT.accentFill
+	var ACCENT_SOFT: Int = LIGHT.accentSoft
+	var MARK: Int = LIGHT.mark
+	var DANGER: Int = LIGHT.danger
+	var DANGER_ON: Int = LIGHT.dangerOn
+	var RIPPLE: Int = LIGHT.rippleColor
+	var DARK_BAR: Int = LIGHT.bar
+
+	/** Whether the Dark palette is in effect for [c] under the user's theme mode. */
+	fun isDark(c: Context): Boolean = when (Store.themeMode(c)) {
+		Store.THEME_DARK -> true
+		Store.THEME_SYSTEM -> (c.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+		else -> false
+	}
+
+	/** Resolves the theme choice into the token vars. Call first in every
+	 *  Activity.onCreate, before any view is built. Returns whether Dark is now active. */
+	fun applyTheme(c: Context): Boolean {
+		val dark = isDark(c)
+		pal = if (dark) DARK else LIGHT
+		GROUND = pal.ground; PANEL = pal.panel; CARD = pal.card
+		INK = pal.ink; MUTED = pal.muted; LINE = pal.line
+		ACCENT = pal.accent; ACCENT_FILL = pal.accentFill; ACCENT_SOFT = pal.accentSoft
+		MARK = pal.mark; DANGER = pal.danger; DANGER_ON = pal.dangerOn
+		RIPPLE = pal.rippleColor; DARK_BAR = pal.bar
+		return dark
+	}
+
+	/** Platform-chrome styles (dialogs, activity widgets, popups) follow the same choice. */
+	fun dialogStyle(c: Context): Int = if (isDark(c)) R.style.MarginDialogDark else R.style.MarginDialog
+	fun activityStyle(c: Context): Int = if (isDark(c)) R.style.MarginThemeDark else R.style.MarginTheme
+	fun popupContext(c: Context): Context =
+		if (isDark(c)) ContextThemeWrapper(c, R.style.MarginPopupDark) else c
+
+	/** Bare EditTexts inherit platform text colours; pin them to the palette instead. */
+	fun styleEditText(e: EditText): EditText = e.apply {
+		setTextColor(INK)
+		setHintTextColor(MUTED)
+	}
 
 	val SANS: Typeface = Typeface.create("sans-serif", Typeface.NORMAL)
 	val SANS_MEDIUM: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -50,7 +123,7 @@ object Ui {
 
 	fun ripple(content: Drawable?, radius: Float = 0f): Drawable {
 		val mask = if (radius > 0f) round(Color.WHITE, radius) else ColorDrawable(Color.WHITE)
-		return RippleDrawable(ColorStateList.valueOf(0x22000000), content, mask)
+		return RippleDrawable(ColorStateList.valueOf(RIPPLE), content, mask)
 	}
 
 	fun text(c: Context, s: CharSequence, sizeSp: Float = 15f, color: Int = INK, face: Typeface = SANS): TextView =
@@ -116,7 +189,7 @@ object Ui {
 		text(c, label, 14.5f, if (filled) Color.WHITE else ACCENT, SANS_MEDIUM).apply {
 			gravity = Gravity.CENTER
 			val r = dpf(c, 22f)
-			background = ripple(if (filled) round(ACCENT, r) else round(Color.TRANSPARENT, r, dp(c, 1f), LINE), r)
+			background = ripple(if (filled) round(ACCENT_FILL, r) else round(Color.TRANSPARENT, r, dp(c, 1f), LINE), r)
 			setPadding(dp(c, 18f), 0, dp(c, 18f), 0)
 			minHeight = dp(c, 44f)
 			isClickable = true

@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Margin — PDF Reader &amp; Notes for Android</title>
+<meta name="description" content="Margin is a fast, offline Android PDF reader for study — highlights, notes, pen and notebooks beside every book. Built on MuPDF in Kotlin. AGPL-3.0.">
+<meta property="og:title" content="Margin — PDF Reader &amp; Notes for Android">
+<meta property="og:description" content="Read PDFs. Mark what matters. Keep your notes in the margin. Offline, no account, no tracking.">
+<meta property="og:type" content="website">
+<style>
+  :root{
+    --paper:#faf6ee; --card:#fffdf8; --ink:#241d12; --muted:#6f6450;
+    --accent:#a8741a; --accent-dark:#7d5510; --line:#e7dcc4; --soft:#f3ead6;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--paper);color:var(--ink);
+    font-family:-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    font-size:17px;line-height:1.6}
+  a{color:var(--accent-dark)}
+  .wrap{max-width:960px;margin:0 auto;padding:0 20px}
+  header.site{border-bottom:1px solid var(--line);background:var(--card)}
+  .nav{display:flex;align-items:center;gap:18px;padding:14px 0;flex-wrap:wrap}
+  .logo{font-size:22px;font-weight:800;letter-spacing:.2px;color:var(--ink);text-decoration:none}
+  .logo span{color:var(--accent)}
+  .nav nav{margin-left:auto;display:flex;gap:18px;flex-wrap:wrap}
+  .nav nav a{color:var(--muted);text-decoration:none;font-size:15px}
+  .nav nav a:hover{color:var(--ink)}
+  .hero{padding:64px 0 40px;text-align:center}
+  .hero h1{font-size:clamp(32px,6vw,52px);line-height:1.15;margin:0 0 14px}
+  .hero .tag{font-size:clamp(18px,3vw,23px);color:var(--muted);max-width:680px;margin:0 auto 28px}
+  .badge{display:inline-block;background:var(--soft);border:1px solid var(--line);color:var(--accent-dark);
+    border-radius:999px;padding:3px 12px;font-size:13px;font-weight:600;margin-bottom:18px}
+  .btn{display:inline-block;background:var(--accent);color:#fff;text-decoration:none;font-weight:700;
+    padding:14px 28px;border-radius:10px;font-size:17px}
+  .btn:hover{background:var(--accent-dark)}
+  .btn.ghost{background:transparent;color:var(--accent-dark);border:2px solid var(--accent)}
+  .btn.ghost:hover{background:var(--soft)}
+  .cta{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+  .fine{font-size:14px;color:var(--muted);margin-top:14px}
+  section{padding:44px 0}
+  h2{font-size:28px;margin:0 0 8px}
+  .sub{color:var(--muted);margin:0 0 26px;max-width:680px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px}
+  .card h3{margin:0 0 8px;font-size:18px}
+  .card p{margin:0;color:var(--muted);font-size:15px}
+  .card .icon{font-size:26px;display:block;margin-bottom:10px}
+  .steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;counter-reset:step}
+  .step{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px}
+  .step::before{counter-increment:step;content:counter(step);display:inline-flex;align-items:center;justify-content:center;
+    width:32px;height:32px;border-radius:50%;background:var(--accent);color:#fff;font-weight:800;margin-bottom:10px}
+  .step h3{margin:4px 0 6px;font-size:17px}
+  .step p{margin:0;color:var(--muted);font-size:15px}
+  .notice{background:#fdf3e0;border:1px solid #ecd9ac;border-radius:14px;padding:20px 22px}
+  .notice strong{color:#7a5b12}
+  .notice p{margin:6px 0 0;font-size:15px}
+  ul.notes{margin:0;padding-left:20px;color:var(--muted)}
+  ul.notes li{margin:6px 0}
+  code{background:var(--soft);padding:1px 6px;border-radius:6px;font-size:.92em}
+  footer{border-top:1px solid var(--line);padding:30px 0 44px;color:var(--muted);font-size:14px}
+  footer .wrap{display:flex;gap:16px;flex-wrap:wrap}
+  footer nav{margin-left:auto;display:flex;gap:16px}
+  footer a{color:var(--muted)}
+</style>
+</head>
+<body>
+
+<header class="site">
+  <div class="wrap nav">
+    <a class="logo" href="./">Margin<span>.</span></a>
+    <nav>
+      <a href="#features">Features</a>
+      <a href="#notebooks">Notebooks</a>
+      <a href="#install">Install</a>
+      <a href="#privacy">Privacy</a>
+      <a href="https://github.com/faisolkabir-sys/margin.opencode.v2">Source code</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap hero">
+    <div class="badge">Preview build · Android 5.1+ · Free &amp; open source (AGPL-3.0)</div>
+    <h1>Read PDFs. Mark what matters.<br>Keep your notes in the margin.</h1>
+    <p class="tag">Margin is a fast, offline Android PDF reader for study. Highlight, annotate and
+      draw in your books — your notes are saved into the PDF itself — and keep a study notebook
+      open beside every book.</p>
+    <div class="cta">
+      <a class="btn" href="https://github.com/faisolkabir-sys/margin.opencode.v2/releases/download/latest/Margin.apk">Download the preview APK</a>
+      <a class="btn ghost" href="https://github.com/faisolkabir-sys/margin.opencode.v2/releases">All releases</a>
+    </div>
+    <p class="fine">No account · No ads · No tracking · No internet permission</p>
+  </div>
+
+  <section id="features">
+    <div class="wrap">
+      <h2>Everything in one quiet reader</h2>
+      <p class="sub">Built natively on MuPDF — classic Android Views, no WebView, nothing to sign up for.</p>
+      <div class="grid">
+        <div class="card">
+          <span class="icon">▦</span>
+          <h3>A library that remembers</h3>
+          <p>Front-page covers, Continue reading, and Recent · All · Favourites · Folders · Subjects —
+             with reading progress on every book.</p>
+        </div>
+        <div class="card">
+          <span class="icon">✎</span>
+          <h3>Notes that live in the PDF</h3>
+          <p>Highlights in four colours, underline, strike-out, sticky notes, pen, shapes, stamps,
+             pictures and file attachments — all saved as standard annotations you can open in any PDF app.</p>
+        </div>
+        <div class="card">
+          <span class="icon">☰</span>
+          <h3>Read your way</h3>
+          <p>Scroll, single page, two pages or crop the margins. Day, Sepia, Night or Black page colour,
+             remembered per book.</p>
+        </div>
+        <div class="card">
+          <span class="icon">⌕</span>
+          <h3>Find anything, fast</h3>
+          <p>Contents, Notes, Pages and Search in one panel. Notes are grouped by chapter and page,
+             filterable by colour, label, highlights or pen.</p>
+        </div>
+        <div class="card">
+          <span class="icon">▣</span>
+          <h3>Capture &amp; fill forms</h3>
+          <p>Clip part of the screen straight into a note, and fill PDF forms — text fields, check
+             boxes, radio buttons and lists.</p>
+        </div>
+        <div class="card">
+          <span class="icon">↩</span>
+          <h3>Undo, always</h3>
+          <p>Undo and redo after every change, a tool bar you can arrange in Settings, and autosave
+             into the file itself.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="notebooks" style="background:var(--soft);border-top:1px solid var(--line);border-bottom:1px solid var(--line)">
+    <div class="wrap">
+      <h2>A notebook beside every book</h2>
+      <p class="sub">Margin's study notebooks sit next to your reading — floating, docked at the side,
+         or docked below the book on phones, where the page keeps its full width.</p>
+      <div class="grid">
+        <div class="card">
+          <h3>One per book — or per subject</h3>
+          <p>Choose the first time, change any time. Plain, lined, dotted or squared paper, and it
+             autosaves continuously. No export step, ever.</p>
+        </div>
+        <div class="card">
+          <h3>Drag it in, jump back</h3>
+          <p>Drag selected text, a highlight or a capture onto the notebook. Each piece keeps a
+             <code>↩ Book · p.42</code> chip that takes you straight back to its page.</p>
+        </div>
+        <div class="card">
+          <h3>Yours to keep</h3>
+          <p>Notebooks open as ordinary PDFs from the library too, and synced copies can mirror to a
+             folder you choose. Share a notebook as a PDF whenever you like.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="install">
+    <div class="wrap">
+      <h2>Install the preview</h2>
+      <p class="sub">Takes about a minute. Updates install over the old build and keep your books and notes.</p>
+      <div class="steps">
+        <div class="step">
+          <h3>Download</h3>
+          <p>Get <code>Margin.apk</code> from the <a href="https://github.com/faisolkabir-sys/margin.opencode.v2/releases">latest preview release</a>.</p>
+        </div>
+        <div class="step">
+          <h3>Open it</h3>
+          <p>Tap the file and allow installation if Android asks. Or open any PDF in Files and choose
+             <strong>Open with Margin</strong>.</p>
+        </div>
+        <div class="step">
+          <h3>Tell us what you think</h3>
+          <p>It's a preview — <a href="https://github.com/faisolkabir-sys/margin.opencode.v2/issues">report what works and what doesn't</a>.
+             Feedback is what makes the next build better.</p>
+        </div>
+      </div>
+      <br>
+      <div class="notice">
+        <strong>Preview status</strong>
+        <p>Margin 1.0.1 is a development preview, not a stable release: expect rough edges while the
+           combined preview workstreams are tested. Callout creation is temporarily hidden until its
+           redesigned interaction is ready — existing callouts remain fully supported.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="privacy">
+    <div class="wrap">
+      <h2>Private by design</h2>
+      <p class="sub">This page is also Margin's privacy policy — the short version:</p>
+      <ul class="notes">
+        <li>Margin requests <strong>no internet permission</strong> — it cannot phone home.</li>
+        <li>Your PDFs, highlights and notebooks stay on your device. Nothing is uploaded, ever.</li>
+        <li>No account, no ads, no analytics, no tracking of any kind.</li>
+        <li>Margin asks only for storage access, so it can open your PDFs and save your notes into them.</li>
+        <li>Sharing happens only when you tap Share — you choose the app and the file.</li>
+        <li>This website is served by GitHub Pages; GitHub's own logging applies to page views, as with any GitHub site.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section style="padding-top:0">
+    <div class="wrap" style="text-align:center">
+      <h2>Free software, forever</h2>
+      <p class="sub" style="margin-left:auto;margin-right:auto">Margin is released under the
+        <a href="https://github.com/faisolkabir-sys/margin.opencode.v2/blob/main/COPYING">AGPL-3.0 licence</a> —
+        free for personal use, and if you pass it on, its full source goes with it. Built on
+        <a href="https://mupdf.com/">MuPDF 1.28.5</a> in Kotlin.</p>
+      <div class="cta">
+        <a class="btn" href="https://github.com/faisolkabir-sys/margin.opencode.v2/releases/download/latest/Margin.apk">Download Margin preview</a>
+        <a class="btn ghost" href="https://github.com/faisolkabir-sys/margin.opencode.v2">View the source</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div>Margin — PDF Reader &amp; Notes for Android · AGPL-3.0 · Preview builds on GitHub Releases</div>
+    <nav>
+      <a href="https://github.com/faisolkabir-sys/margin.opencode.v2">Repo</a>
+      <a href="https://github.com/faisolkabir-sys/margin.opencode.v2/releases">Releases</a>
+      <a href="https://github.com/faisolkabir-sys/margin.opencode.v2/issues">Issues</a>
+      <a href="./">Back to top</a>
+    </nav>
+  </div>
+</footer>
+
+</body>
+</html>

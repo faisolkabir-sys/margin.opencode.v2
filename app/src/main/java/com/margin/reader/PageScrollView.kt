@@ -92,18 +92,12 @@ class PageScrollView(ctx: Context) : View(ctx) {
 	 */
 	var notebookSelectFirstTap = false
 	var readOnly = false
-	/** Highlighter: a line down the margin highlights the lines beside it. */
-	var marginHighlight = true
 	/** Places taken into a notebook: small corner marks; a tap on one calls [onMarkTap] with its index. */
 	var marks: List<Pair<Int, RectF>> = emptyList()
 		set(v) { field = v; invalidate() }
 	var onMarkTap: ((Int) -> Unit)? = null
 	/** A tap on the "↩ Book · p.42" label of a piece in a notebook. */
 	var onBackChip: ((Int, PdfEngine.Annot) -> Unit)? = null
-	private var mPage = -1
-	private var mX = 0f
-	private var mY0 = 0f
-	private var mY1 = 0f
 	var engine: PdfEngine? = null
 		private set
 
@@ -201,7 +195,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 	private var ghostArmed = false
 	private val ghostTimeout = Runnable { clearGhost(); invalidate() }
 
-	private var dragging = 0 // 1/2 text handles, 3 highlighter, 4 pen, 5 eraser, 6 move, 8 width, 9 picture corner, 10 shape, 11 resize, 12 place, 14 margin highlight
+	private var dragging = 0 // 1/2 text handles, 3 highlighter, 4 pen, 5 eraser, 6 move, 8 width, 9 picture corner, 10 shape, 11 resize, 12 place, 15/16 arrow elbow/target, 17 highlighter direction pending
 	/** What Tool.PLACE places ("textbox"…), for the feedback while dragging. */
 	var placeKind = ""
 	/** Called after each frame (the reader moves the text editor that sits on the page). */
@@ -257,6 +251,9 @@ class PageScrollView(ctx: Context) : View(ctx) {
 	private var fingerNav = false
 	/** One-finger scroll with a tool active: 0 undecided, 1 horizontal, 2 vertical. */
 	private var axisLock = 0
+	/** Highlighter finger-down waiting for its direction: horizontal highlights, vertical scrolls. */
+	private var hlPendPage = -1
+	private var hlPendChar = -1
 	private var lastFocusX = 0f
 	private var lastFocusY = 0f
 	/** The current one-finger sequence started an annotation; suppress navigation until a second finger arrives. */
@@ -271,7 +268,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 	private val bmPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
 	private val paperPaint = Paint()
 	private val hitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x66F2B33D }
-	private val selPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x400F766E }
+	private val selPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = (Ui.ACCENT and 0x00FFFFFF) or 0x40000000 }
 	private val toolPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 	private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.ACCENT }
 	private val inkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
@@ -1213,11 +1210,6 @@ class PageScrollView(ctx: Context) : View(ctx) {
 	}
 
 	private fun drawToolFeedback(canvas: Canvas) {
-		if (dragging == 14 && mPage >= 0) {
-			dotPaint.color = (toolColour and 0x00FFFFFF) or 0xCC000000.toInt()
-			val x = psx(mPage, mX); val w = Ui.dpf(context, 2f)
-			canvas.drawRoundRect(RectF(x - w, psy(mPage, minOf(mY0, mY1)), x + w, psy(mPage, maxOf(mY0, mY1))), w, w, dotPaint)
-		}
 		if (dragging == 12 && strokePage >= 0) {
 			val x0 = psx(strokePage, shape0x); val y0 = psy(strokePage, shape0y)
 			val x1 = psx(strokePage, shape1x); val y1 = psy(strokePage, shape1y)
@@ -1914,17 +1906,12 @@ class PageScrollView(ctx: Context) : View(ctx) {
 				val tp = texts[pt.first]
 				if (tp == null) { needText(pt.first); return false }
 				val i = charAt(tp, pt.second, if (tool == Tool.SELECT) pt.third - 4f else pt.third, if (tool == Tool.SELECT) 22f else 12f)
-				if (i < 0) {
-					// Beside the text: a line down the margin highlights the lines next to it.
-					if (tool == Tool.SELECT || !marginHighlight || selectedAnnot != null) return false
-					// Only in the page margin beside the text; elsewhere a blank area scrolls the page.
-					val ls = lines(tp)
-					if (ls.isEmpty()) return false
-					val tl = ls.minOf { it.left }; val tr = ls.maxOf { it.right }
-					val tt = ls.minOf { it.top }; val tb = ls.maxOf { it.bottom }
-					if ((pt.second in tl..tr) || pt.third < tt || pt.third > tb) return false
-					mPage = pt.first; mX = pt.second; mY0 = pt.third; mY1 = pt.third
-					dragging = 14
+				if (i < 0) return false
+				if (tool == Tool.HIGHLIGHTER && ev.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER) {
+					// Finger down with the highlighter on: wait for direction — horizontal highlights
+					// (even across lines), vertical scrolls the page instead (ownMove 17 decides).
+					hlPendPage = pt.first; hlPendChar = i
+					dragging = 17
 					return true
 				}
 				selectedAnnot = null
@@ -1982,9 +1969,27 @@ class PageScrollView(ctx: Context) : View(ctx) {
 		when (dragging) {
 			1, 2 -> dragTo(ev.x, ev.y - handleR * 1.6f, true)
 			3 -> dragTo(ev.x, ev.y, true)
-			14 -> {
-				val pt = toPage(ev.x, ev.y) ?: return
-				if (pt.first == mPage) { mY1 = pt.third; showMagnifier(ev.x,ev.y); invalidate() }
+			17 -> {
+				// Highlighter finger drag: decide by dominant direction (same 1.5x rule as scroll axis-lock).
+				val tx = Math.abs(ev.x - downX); val ty = Math.abs(ev.y - downY)
+				val m = maxOf(tx, ty)
+				if (m > Ui.dpf(context, 8f)) {
+					val far = m > Ui.dpf(context, 48f)
+					if (tx > ty * 1.5f || (far && tx >= ty)) {
+						selectedAnnot = null
+						selection = Sel(hlPendPage, hlPendChar, hlPendChar)
+						dragAnchor = hlPendChar
+						hlPendChar = -1
+						dragging = 3
+						dragTo(ev.x, ev.y, true)
+						listener?.onSelectionChanged()
+					} else if (ty > tx * 1.5f || far) {
+						// Vertical: hand the gesture back to scrolling, no highlight starts.
+						dragging = 0; hlPendChar = -1
+						annotationGesture = false; suppressGestureTap = false
+						parent?.requestDisallowInterceptTouchEvent(false)
+					}
+				}
 			}
 			4 -> {
 				val pt = toPage(ev.x, ev.y) ?: return
@@ -2055,19 +2060,17 @@ class PageScrollView(ctx: Context) : View(ctx) {
 		dragging = 0
 		magnifier?.dismiss()
 		when (d) {
-			14 -> {
-				val tp = texts[mPage]
-				val top = minOf(mY0, mY1); val bottom = maxOf(mY0, mY1)
-				val pt = toPage(lastUpX, lastUpY)
-				val sideways = pt != null && Math.abs(pt.second - mX) > (bottom - top) * 0.8f + 12f
-				if (tp != null && bottom - top >= 6f && !sideways) {
-					// The lines whose middle is beside the line drawn, in the column just right of it.
-					val ls = lines(tp).filter { it.centerY() in top..bottom && it.left >= mX - 8f && it.left <= mX + 110f }
-					val col = ls.minOfOrNull { it.left } ?: 0f
-					val q = ls.filter { it.left <= col + 60f }.map { r -> floatArrayOf(r.left, r.top, r.right, r.top, r.left, r.bottom, r.right, r.bottom) }
-					if (q.isNotEmpty()) listener?.onHighlighterDone(mPage, q)
+			17 -> {
+				// Never decided (a tap): select the annotation under the finger, else highlight the one letter.
+				val hit = toPage(downX, downY)?.let { pt -> annotAt(pt.first, pt.second, pt.third)?.let { Pair(pt.first, it) } }
+				if (hit != null) selectAnnot(hit.first, hit.second)
+				else if (hlPendChar >= 0) {
+					selection = Sel(hlPendPage, hlPendChar, hlPendChar)
+					val q = selectionQuads()
+					selection = null
+					if (q.isNotEmpty()) listener?.onHighlighterDone(hlPendPage, q)
 				}
-				mPage = -1
+				hlPendChar = -1
 			}
 			3 -> {
 				val s = selection
@@ -2170,6 +2173,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 				annotationGesture = false
 				suppressGestureTap = false
 				axisLock = 0
+				hlPendChar = -1; hlPendPage = -1
 				val tt = ev.getToolType(0)
 				if (tt == MotionEvent.TOOL_TYPE_STYLUS || tt == MotionEvent.TOOL_TYPE_ERASER) stylusSeen = true
 				fingerNav = stylusSeen && tt == MotionEvent.TOOL_TYPE_FINGER &&
@@ -2191,7 +2195,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 					if (dragging == 3) selection = null
 					dragging = 0
 					stroke.clear(); erasePath.clear(); erasing.clear()
-					dragShot?.recycle(); dragShot = null; editObj = null; editArrow = null; endDragFilter()
+					dragShot?.recycle(); dragShot = null; editObj = null; editArrow = null; hlPendChar = -1; endDragFilter()
 					invalidate()
 				}
 			}
@@ -2204,7 +2208,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 				if (dragging != 0) {
 					if (ev.actionMasked == MotionEvent.ACTION_CANCEL) {
 						dragging = 0; stroke.clear(); erasePath.clear(); erasing.clear(); selection = null
-						dragShot?.recycle(); dragShot = null; editObj = null; editArrow = null; endDragFilter(); magnifier?.dismiss(); invalidate()
+						dragShot?.recycle(); dragShot = null; editObj = null; editArrow = null; hlPendChar = -1; endDragFilter(); magnifier?.dismiss(); invalidate()
 						listener?.onSelectionChanged()
 					} else ownUp()
 				}

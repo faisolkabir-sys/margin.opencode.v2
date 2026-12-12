@@ -31,7 +31,7 @@ object Sheets {
 		val views = ArrayList<TextView>()
 		fun mark(sel: Int) {
 			for ((i, v) in views.withIndex()) {
-				v.background = if (i == sel) Ui.round(Color.WHITE, Ui.dpf(c, 8f), Ui.dp(c, 1f), Ui.LINE) else null
+				v.background = if (i == sel) Ui.round(Ui.CARD, Ui.dpf(c, 8f), Ui.dp(c, 1f), Ui.LINE) else null
 				v.setTextColor(if (i == sel) Ui.INK else Ui.MUTED)
 			}
 		}
@@ -84,7 +84,20 @@ object Sheets {
 			minimumHeight = Ui.dp(c, 48f)
 			contentDescription = "Toggle $label"
 			addView(Ui.text(c, label, 15f), Ui.lp(0, Ui.WRAP, 1f))
-			val s = Switch(c).apply { isChecked = on; setOnCheckedChangeListener { _, v -> change(v) } }
+			val s = Switch(c).apply {
+				isChecked = on
+				// Platform track/thumb follow the palette instead of the Light activity theme
+				// (tint APIs are API 23+; below that the activity's dark style covers it).
+				if (android.os.Build.VERSION.SDK_INT >= 23) {
+					trackTintList = android.content.res.ColorStateList(
+						arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+						intArrayOf(Ui.ACCENT_FILL, Ui.LINE))
+					thumbTintList = android.content.res.ColorStateList(
+						arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+						intArrayOf(Color.WHITE, Ui.CARD))
+				}
+				setOnCheckedChangeListener { _, v -> change(v) }
+			}
 			addView(s)
 			setOnClickListener { s.toggle() }
 		}
@@ -108,13 +121,13 @@ object Sheets {
 		}
 
 	fun askNumber(a: Activity, title: String, hint: String, ok: (Int) -> Unit) {
-		val e = EditText(a).apply {
+		val e = Ui.styleEditText(EditText(a)).apply {
 			inputType = InputType.TYPE_CLASS_NUMBER
 			this.hint = hint
 			setSingleLine()
 		}
 		val pad = LinearLayout(a).apply { setPadding(Ui.dp(a, 20f), Ui.dp(a, 8f), Ui.dp(a, 20f), 0); addView(e, Ui.lp(Ui.MATCH, Ui.WRAP)) }
-		val d = AlertDialog.Builder(a, R.style.MarginDialog)
+		val d = AlertDialog.Builder(a, Ui.dialogStyle(a))
 			.setTitle(title)
 			.setView(pad)
 			.setPositiveButton("Go") { _, _ -> e.text.toString().toIntOrNull()?.let(ok) }
@@ -126,13 +139,13 @@ object Sheets {
 	}
 
 	fun askPassword(a: Activity, wrong: Boolean, ok: (String) -> Unit, cancel: () -> Unit) {
-		val e = EditText(a).apply {
+		val e = Ui.styleEditText(EditText(a)).apply {
 			inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
 			hint = "Password"
 			setSingleLine()
 		}
 		val pad = LinearLayout(a).apply { setPadding(Ui.dp(a, 20f), Ui.dp(a, 8f), Ui.dp(a, 20f), 0); addView(e, Ui.lp(Ui.MATCH, Ui.WRAP)) }
-		AlertDialog.Builder(a, R.style.MarginDialog)
+		AlertDialog.Builder(a, Ui.dialogStyle(a))
 			.setTitle(if (wrong) "Wrong password, try again" else "This PDF needs a password")
 			.setView(pad)
 			.setCancelable(false)
@@ -152,7 +165,7 @@ object Sheets {
 			setPadding(Ui.dp(a, 20f), Ui.dp(a, 8f), Ui.dp(a, 20f), Ui.dp(a, 8f))
 		}
 		val sv = ScrollView(a).apply { addView(tv) }
-		AlertDialog.Builder(a, R.style.MarginDialog)
+		AlertDialog.Builder(a, Ui.dialogStyle(a))
 			.setTitle(title)
 			.setView(sv)
 			.setPositiveButton("Copy") { _, _ ->
@@ -184,7 +197,7 @@ object Sheets {
 		var chosen = initial
 		val box = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; setPadding(Ui.dp(c, 20f), Ui.dp(c, 10f), Ui.dp(c, 20f), 0) }
 		val preview = View(c).apply { background = Ui.round(chosen, Ui.dpf(c, 10f), 1, Ui.LINE) }
-		val hex = EditText(c).apply {
+		val hex = Ui.styleEditText(EditText(c)).apply {
 			setText(String.format("#%06X", chosen and 0xFFFFFF))
 			setSingleLine()
 			inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -253,7 +266,7 @@ object Sheets {
 				if (t.length == 6) t.toIntOrNull(16)?.let { set(it, true) }
 			}
 		})
-		dlg = AlertDialog.Builder(c, R.style.MarginDialog).setTitle(title).setView(box)
+		dlg = AlertDialog.Builder(c, Ui.dialogStyle(c)).setTitle(title).setView(box)
 			.setPositiveButton("OK") { _, _ -> finish(chosen) }
 			.setNegativeButton("Cancel", null).show()
 	}

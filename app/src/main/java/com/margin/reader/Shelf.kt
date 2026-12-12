@@ -45,10 +45,18 @@ object Shelf {
 			} else Document.openDocument(u.path ?: return null)
 			val d = doc ?: return null
 			if (d.needsPassword()) return ""
-			val head = listOf(Document.META_INFO_TITLE, "info:Subject", "info:Keywords")
+			// Subject sorting is opt-in: when it's off, prepare() only draws the cover (below) and harvests nothing (meta stays unmarked, so turning it on later harvests then).
+			val harvesting = Store.subjectsOn(ctx)
+			val head = if (harvesting) listOf(Document.META_INFO_TITLE, "info:Subject", "info:Keywords")
 				.mapNotNull { k -> try { d.getMetaData(k) } catch (_: Throwable) { null } }
-				.filter { it.isNotBlank() }.joinToString(" ").take(400)
-			val words = (META_MARK + head + META_CONTENTS + outlineTitles(d) + META_SAMPLE + sampleText(d)).take(3000)
+				.filter { it.isNotBlank() }.joinToString(" ").take(400) else ""
+			// Perf: harvest in stages — most books classify confidently from name+metadata alone, so outline/text extraction (the expensive MuPDF work) only runs for books those leave unclassified.
+			val subs0 = if (harvesting) Store.subjects(ctx) else emptyList()
+			val learned0 = if (harvesting) Store.learnedWords(ctx) else emptyMap()
+			val contents = if (!harvesting || classifyScored(Files.prettyName(b.name) + " " + head, subs0, learned0).score >= 2.0) "" else outlineTitles(d)
+			val probe = Files.prettyName(b.name) + " " + head + META_CONTENTS + contents
+			val sample = if (!harvesting || classifyScored(probe, subs0, learned0).score >= 2.0) "" else sampleText(d)
+			val words = if (harvesting) (META_MARK + head + META_CONTENTS + contents + META_SAMPLE + sample).take(2000) else ""
 			if (!cover.exists()) {
 				val page = d.loadPage(0)
 				try {
@@ -88,7 +96,7 @@ object Shelf {
 			val ol = d.loadOutline()
 			if (ol != null) flattenTitles(ol, 0, out)
 		} catch (_: Throwable) { }
-		return out.joinToString(" ").take(1200)
+		return out.joinToString(" ").take(800)
 	}
 
 	private fun flattenTitles(list: Array<Outline>, depth: Int, out: ArrayList<String>) {
@@ -106,20 +114,20 @@ object Shelf {
 		val sb = StringBuilder()
 		val pages = try { d.countPages() } catch (_: Throwable) { 0 }
 		var i = 0
-		while (i < 3 && i < pages && sb.length < 2000) {
+		while (i < 3 && i < pages && sb.length < 1200) {
 			try {
 				val pg = d.loadPage(i)
 				val st = pg.toStructuredText("preserve-whitespace,preserve-ligatures")
 				try {
 					val blocks = st.blocks
 					if (blocks != null) for (b in blocks) {
-						if (sb.length >= 2000) break
+						if (sb.length >= 1200) break
 						val lines = b?.lines ?: continue
 						for (l in lines) {
-							if (sb.length >= 2000) break
+							if (sb.length >= 1200) break
 							val chars = l?.chars ?: continue
 							for (c in chars) {
-								if (sb.length >= 2000) break
+								if (sb.length >= 1200) break
 								val ch = c?.c ?: continue
 								sb.appendCodePoint(ch)
 							}
@@ -138,7 +146,8 @@ object Shelf {
 
 	/* ---------- finding PDFs on the tablet ---------- */
 
-	class Found(val file: File, val folder: String)
+	/** A PDF found by scan. Walk-found entries carry a real [file]; MediaStore entries (modern Android, where direct paths are blocked and DATA is redacted) carry [uri]/[name]/[size] instead. */
+	class Found(val file: File, val folder: String, val uri: String = "", val size: Long = -1, val name: String = "")
 
 	/** Every PDF on the tablet's storage and SD card (walks the folders, then asks Android's media list). */
 	fun scan(ctx: Context): List<Found> {
@@ -153,18 +162,34 @@ object Shelf {
 		} catch (_: Throwable) { }
 		val out = LinkedHashMap<String, Found>()
 		for ((root, label) in roots) walk(File(root), File(root), label, 0, out)
-		// Android's media list finds files in places the walk skipped.
+		// Android's media list finds files in places the walk skipped. Modern Android: direct
+		// paths are blocked by scoped storage and DATA is redacted for other apps' files, so
+		// entries carry the MediaStore content uri + DISPLAY_NAME/SIZE/RELATIVE_PATH instead.
 		try {
-			val cols = arrayOf(MediaStore.Files.FileColumns.DATA)
-			val sel = MediaStore.Files.FileColumns.MIME_TYPE + "=? OR " + MediaStore.Files.FileColumns.DATA + " LIKE ?"
+			val cols = arrayOf(MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.DISPLAY_NAME, MediaStore.Files.FileColumns.SIZE, MediaStore.Files.FileColumns.RELATIVE_PATH, MediaStore.Files.FileColumns.DATA)
+			val sel = MediaStore.Files.FileColumns.MIME_TYPE + "=? OR " + MediaStore.Files.FileColumns.DISPLAY_NAME + " LIKE ?"
 			ctx.contentResolver.query(MediaStore.Files.getContentUri("external"), cols, sel, arrayOf("application/pdf", "%.pdf"), null)?.use { c ->
+				val idIx = c.getColumnIndex(MediaStore.Files.FileColumns._ID)
+				val nameIx = c.getColumnIndex(MediaStore.Files.FileColumns.DISPLAY_NAME)
+				val sizeIx = c.getColumnIndex(MediaStore.Files.FileColumns.SIZE)
+				val relIx = c.getColumnIndex(MediaStore.Files.FileColumns.RELATIVE_PATH)
+				val dataIx = c.getColumnIndex(MediaStore.Files.FileColumns.DATA)
 				while (c.moveToNext() && out.size < 5000) {
-					val p = c.getString(0) ?: continue
-					if (p in out) continue
-					val f = File(p)
-					if (!f.isFile || f.length() <= 0) continue
-					val root = roots.keys.firstOrNull { p.startsWith("$it/") }
-					out[p] = Found(f, if (root != null) label(File(root), f.parentFile, roots[root] ?: "") else (f.parentFile?.name ?: ""))
+					val id = if (idIx >= 0) c.getLong(idIx) else -1
+					val nm = if (nameIx >= 0) c.getString(nameIx) else null
+					if (id < 0 || nm.isNullOrEmpty()) continue
+					val sz = if (sizeIx >= 0 && !c.isNull(sizeIx)) c.getLong(sizeIx) else -1
+					if (sz == 0L) continue
+					val p = if (dataIx >= 0) c.getString(dataIx) else null
+					if (p != null && p in out) continue
+					val rel = if (relIx >= 0) c.getString(relIx) else null
+					var folder = rel?.trim('/')?.ifEmpty { null } ?: p?.let { File(it).parentFile?.name ?: "" } ?: ""
+					if (p != null) {
+						val root = roots.keys.firstOrNull { p.startsWith("$it/") }
+						if (root != null) folder = label(File(root), File(p).parentFile, roots[root] ?: "")
+					}
+					val u = android.content.ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), id).toString()
+					out[p ?: u] = Found(File(p ?: nm), folder, u, sz, nm)
 				}
 			}
 		} catch (_: Throwable) { }
@@ -245,12 +270,28 @@ object Shelf {
 
 	private val EXAM_WORDS = listOf("mcq", "mcqs", "question", "questions", "recall", "review", "fcps", "mrcs", "mrcp", "usmle", "plab", "neet", "residency", "pretest", "high yield", "high-yield", "board", "exam", "viva", "osce", "notes", "mbbs", "prof", "bcs")
 
-	private fun words(s: String): List<String> = s.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
+	// Perf: one shared split regex (compiling it per words() call dominated classify before), and sections match keywords by binary search over their sorted unique tokens instead of rescanning every token per keyword.
+	private val WORD_SPLIT = Regex("[^\\p{L}\\p{N}]+")
+
+	private fun words(s: String): List<String> = s.lowercase().split(WORD_SPLIT).filter { it.isNotEmpty() }
 
 	/** One weighted section of classifier input. Head = file name + PDF metadata (3), contents = outline titles (2), sample = first-pages text (1). Text without the section marks is all head, as before. */
 	private class Section(val text: String, val weight: Double) {
 		val ws: List<String> = words(text)
 		val joined: String = ws.joinToString(" ")
+		val uniq: List<String> = ws.toSet().sorted()
+		val tokenSet: Set<String> = uniq.toSet()
+	}
+
+	/** Whether any token in [sorted] starts with [k] (lower-bound binary search). */
+	private fun prefixHit(sorted: List<String>, k: String): Boolean {
+		var lo = 0
+		var hi = sorted.size
+		while (lo < hi) {
+			val mid = (lo + hi) / 2
+			if (sorted[mid] < k) lo = mid + 1 else hi = mid
+		}
+		return lo < sorted.size && sorted[lo].startsWith(k)
 	}
 
 	private fun sectionsOf(text: String): List<Section> {
@@ -267,8 +308,8 @@ object Shelf {
 			if (k.isEmpty()) continue
 			val hit = when {
 				k.contains(' ') || k.contains('-') -> sec.joined.contains(words(k).joinToString(" "))
-				k.length <= 3 -> sec.ws.any { it == k }
-				else -> sec.ws.any { it.startsWith(k) }
+				k.length <= 3 -> sec.tokenSet.contains(k)
+				else -> prefixHit(sec.uniq, k)
 			}
 			if (hit) out.add(k)
 		}
@@ -316,13 +357,50 @@ object Shelf {
 	fun classify(text: String, custom: List<Store.Subject>, learned: Map<String, List<String>> = emptyMap()): String =
 		classifyScored(text, custom, learned).subject
 
-	fun subjectOf(b: Book, custom: List<Store.Subject>, learned: Map<String, List<String>> = emptyMap()): String =
-		if (b.subjectManual && b.subject.isNotEmpty()) b.subject else classify(Files.prettyName(b.name) + " " + b.meta, custom, learned)
+	// Perf: subjectOf is called for every book on every Subjects/Books redraw — cache its result per book, keyed by the inputs that can change it (name+meta hash, subject/learned signature). String.hashCode is cached by the runtime, so repeat calls are near-free.
+	private val subjectCache = java.util.concurrent.ConcurrentHashMap<String, Triple<Int, Int, String>>()
+
+	private fun sigHash(custom: List<Store.Subject>, learned: Map<String, List<String>>, aliases: Map<String, String>): Int {
+		var h = 1
+		for (s in custom) {
+			h = 31 * h + s.name.hashCode()
+			for (w in s.words) h = 31 * h + w.hashCode()
+		}
+		for ((k, v) in learned) {
+			h += k.hashCode()
+			for (w in v) h += 31 * w.hashCode()
+		}
+		for ((k, v) in aliases) h = 31 * h + k.hashCode() * 31 + v.hashCode()
+		return h
+	}
+
+	/** The name a canonical subject is shown under (its alias, or itself). Classify and learned words always key on the canonical name. */
+	private fun displaySubject(canonical: String, aliases: Map<String, String>): String = aliases[canonical] ?: canonical
+
+	/** The canonical subject behind a shown (display) name. */
+	fun canonicalSubject(display: String, aliases: Map<String, String>): String =
+		aliases.entries.firstOrNull { it.value.equals(display, true) }?.key ?: display
+
+	fun subjectOf(b: Book, custom: List<Store.Subject>, learned: Map<String, List<String>> = emptyMap(), aliases: Map<String, String> = emptyMap(), enabled: Boolean = true): String {
+		if (b.subjectManual && b.subject.isNotEmpty()) return b.subject
+		if (!enabled) return OTHER
+		val mh = b.meta.hashCode() * 31 + b.name.hashCode()
+		val sh = sigHash(custom, learned, aliases) * 31 + 1
+		val hit = subjectCache[b.key]
+		if (hit != null && hit.first == mh && hit.second == sh) return hit.third
+		val out = displaySubject(classify(Files.prettyName(b.name) + " " + b.meta, custom, learned), aliases)
+		if (subjectCache.size > 4096) subjectCache.clear()
+		subjectCache[b.key] = Triple(mh, sh, out)
+		return out
+	}
 
 	/** [subjectOf] with the words that decided it, for the book menu's subject line. A book placed by hand reports its stored subject with no "why". */
-	fun subjectScored(b: Book, custom: List<Store.Subject>, learned: Map<String, List<String>> = emptyMap()): Scored =
-		if (b.subjectManual && b.subject.isNotEmpty()) Scored(b.subject, 0.0, 0, emptyList())
-		else classifyScored(Files.prettyName(b.name) + " " + b.meta, custom, learned)
+	fun subjectScored(b: Book, custom: List<Store.Subject>, learned: Map<String, List<String>> = emptyMap(), aliases: Map<String, String> = emptyMap(), enabled: Boolean = true): Scored {
+		if (b.subjectManual && b.subject.isNotEmpty()) return Scored(b.subject, 0.0, 0, emptyList())
+		if (!enabled) return Scored(OTHER, 0.0, 0, emptyList())
+		val s = classifyScored(Files.prettyName(b.name) + " " + b.meta, custom, learned)
+		return Scored(displaySubject(s.subject, aliases), s.score, s.hits, s.why)
+	}
 
 	/**
 	 * Learns from a book the user just put in a subject by hand: words appearing (in file name or
@@ -332,8 +410,8 @@ object Shelf {
 	 */
 	fun learnFromManual(ctx: Context, moved: Book) {
 		if (!moved.subjectManual || moved.subject.isEmpty()) return
-		val target = moved.subject
-		val mine = Store.books(ctx).filter { it.subjectManual && it.subject == target }
+		val target = canonicalSubject(moved.subject, Store.subjectAliases(ctx))
+		val mine = Store.books(ctx).filter { it.subjectManual && (it.subject == moved.subject || it.subject == target) }
 		if (mine.size < 2) return
 		val counts = HashMap<String, Int>()
 		for (b in mine) for (w in words(Files.prettyName(b.name) + " " + b.meta.substringBefore(META_CONTENTS)).toSet()) counts[w] = (counts[w] ?: 0) + 1
@@ -342,6 +420,7 @@ object Shelf {
 		for (k in EXAM_WORDS) known.add(k)
 		for (s in Store.subjects(ctx)) { known.addAll(s.words.map { it.lowercase().trim() }); known.addAll(words(s.name)) }
 		known.addAll(words(target))
+		known.addAll(words(moved.subject))
 		val learned = Store.learnedWords(ctx).toMutableMap()
 		val have = (learned[target] ?: emptyList()).toMutableList()
 		known.addAll(have)
@@ -357,8 +436,8 @@ object Shelf {
 	}
 
 	/** All subject names in the order the Subjects tab offers them in "Move to…". */
-	fun allSubjects(custom: List<Store.Subject>): List<String> =
-		(custom.map { it.name } + BUILTIN.map { it.first } + listOf(EXAM, OTHER)).distinct()
+	fun allSubjects(custom: List<Store.Subject>, aliases: Map<String, String> = emptyMap()): List<String> =
+		(custom.map { it.name } + BUILTIN.map { displaySubject(it.first, aliases) } + listOf(displaySubject(EXAM, aliases), displaySubject(OTHER, aliases))).distinct()
 
 	private val STOP = setOf("the", "and", "for", "with", "from", "edition", "edn", "vol", "volume", "part", "book", "pdf", "new", "complete", "guide", "text", "textbook", "manual", "handbook", "short", "essential", "essentials", "principles", "practice", "chapter", "copy", "final", "updated", "version", "full", "free", "download", "telegram")
 

@@ -1,0 +1,1 @@
+Preview build 1.0.1: native Android PDF reader on MuPDF — library with covers, highlights/notes/pen saved into the PDF, and study notebooks beside every book. Callout creation is hidden in this preview pending its redesign test; existing callouts still work. Feedback welcome.

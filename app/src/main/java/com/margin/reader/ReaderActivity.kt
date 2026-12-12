@@ -68,6 +68,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		private const val REQ_FIND_LINK = 28
 		private const val REQ_NB_PNG = 30
 		private const val REQ_NB_TEXT = 32
+		private const val REQ_NB_STORAGE = 34
 		private const val MAX_OPEN = 4
 		private const val MAX_TABS = 12
 		private const val AUTOSAVE_LIMIT = 80L * 1024 * 1024
@@ -177,6 +178,9 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 
 	private val docs = ArrayList<Doc>()
 	private var cur: Doc? = null
+
+	/** Dark palette in effect at onCreate; compared on resume/config-change (theme may have changed in Settings or via the system). */
+	private var appliedDark = false
 	private val main = Handler(Looper.getMainLooper())
 	private var destroying = false
 	private var notebookExportPreparing = false
@@ -297,6 +301,8 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 
 	override fun onCreate(saved: Bundle?) {
 		super.onCreate(saved)
+		appliedDark = Ui.applyTheme(this)
+		if (appliedDark) setTheme(R.style.MarginThemeDark)
 		colours = Store.colours(this)
 		buildUi()
 		val active = Store.activeTab(this)
@@ -328,6 +334,9 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 
 	override fun onResume() {
 		super.onResume()
+		// App theme may have been changed in Settings: rebuild with the new palette.
+		// onCreate restores the open tabs/book/page from prefs, so this is a relaunch in place.
+		if (Ui.isDark(this) != appliedDark) { Ui.applyTheme(this); recreate(); return }
 		// Colours may have been changed in Settings.
 		val c = Store.colours(this)
 		if (!c.contentEquals(colours)) {
@@ -341,7 +350,6 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			// placeSlider() too: the size preference rescales the slider row.
 			buildDock(); placeDock(); placeSlider(); fillToolStrip()
 		}
-		mainPages.marginHighlight = Store.marginHighlight(this)
 		if (Store.sliderVertical(this) != slider.vertical) placeSlider()
 		val place = Store.notebookPlacement(this)
 		if (place != defaultNotePlace) { defaultNotePlace = place; notePlace = place }
@@ -376,10 +384,13 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		// Text written straight onto the page (text boxes, typewriter text).
 		inlineText = RichEdit(c).apply {
 			background = null
-			// Must exceed the notebook pane's 4dp elevation: Android draws
-			// higher-elevation siblings on top, so at 3dp the pane painted
+			// Must draw above the notebook pane (4dp Z): at 3dp the pane painted
 			// over live inline text in the notebook (typing worked, unseen).
-			elevation = Ui.dpf(c, 5f)
+			// Use translationZ alone, not elevation: Z (= elevation + translationZ)
+			// decides sibling order, but only elevation casts a shadow — with a
+			// background-less field at 5dp elevation the empty rectangle around
+			// the text drew a soft shadow over the page while typing.
+			translationZ = Ui.dpf(c, 5f)
 			isCursorVisible = true
 			gravity = Gravity.TOP or Gravity.START
 			setLineSpacing(0f, 1.15f)
@@ -475,7 +486,19 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		if (Store.sliderVertical(c)) root.post { placeSlider() }
 
 		// Side panel.
-		panel = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Ui.PANEL); visibility = View.GONE; elevation = Ui.dpf(c, 2f); isClickable = true }
+		panel = LinearLayout(c).apply {
+			orientation = LinearLayout.VERTICAL
+			// Flush with the screen edges as before; only the exposed (left) corners are rounded.
+			background = android.graphics.drawable.GradientDrawable().apply {
+				setColor(Ui.PANEL)
+				val r = Ui.dpf(c, 16f)
+				setCornerRadii(floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r))
+				setStroke(Ui.dp(c, 1f), Ui.LINE)
+			}
+			outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+			clipToOutline = true
+			visibility = View.GONE; elevation = Ui.dpf(c, 2f); isClickable = true
+		}
 		val ptabs = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(Ui.dp(c, 8f), 0, Ui.dp(c, 4f), 0); minimumHeight = Ui.dp(c, 52f) }
 		panelTabs = listOf("Contents", "Notes", "Pages", "Search").mapIndexed { i, s -> panelTabView(s) { showPanelTab(i) } }
 		for (t in panelTabs) ptabs.addView(t)
@@ -516,7 +539,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		root.addView(selScroll, FrameLayout.LayoutParams(Ui.WRAP, Ui.dp(c, 46f)))
 		noteCard = LinearLayout(c).apply {
 			orientation = LinearLayout.VERTICAL
-			background = Ui.ripple(Ui.round(Color.WHITE, Ui.dpf(c, 12f), Ui.dp(c, 1f), Ui.LINE), Ui.dpf(c, 12f))
+			background = Ui.ripple(Ui.round(Ui.CARD, Ui.dpf(c, 12f), Ui.dp(c, 1f), Ui.LINE), Ui.dpf(c, 12f))
 			setPadding(Ui.dp(c, 14f), Ui.dp(c, 10f), Ui.dp(c, 14f), Ui.dp(c, 10f))
 			elevation = Ui.dpf(c, 3f)
 			visibility = View.GONE
@@ -532,7 +555,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			maxLines = 7
 			gravity = Gravity.TOP
 			textSize = 16f
-			background = Ui.round(Color.WHITE, Ui.dpf(c, 10f), Ui.dp(c, 1f), Ui.LINE)
+			background = Ui.round(Ui.CARD, Ui.dpf(c, 10f), Ui.dp(c, 1f), Ui.LINE)
 			setPadding(Ui.dp(c, 12f), Ui.dp(c, 10f), Ui.dp(c, 12f), Ui.dp(c, 10f))
 			inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
 		}
@@ -593,7 +616,13 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			setOnClickListener { click() }
 		}
 
-	private fun panelWidth() = minOf(Ui.dp(this, 380f), (resources.displayMetrics.widthPixels * 0.92f).toInt())
+	private fun panelWidth(): Int {
+		val w = resources.displayMetrics.widthPixels
+		// Phones (portrait especially) get a narrower panel so most of the page stays visible.
+		return if (w < Ui.dp(this, 480f)) minOf(Ui.dp(this, 300f), (w * 0.8f).toInt())
+		else minOf(Ui.dp(this, 380f), (w * 0.92f).toInt())
+	}
+	private fun panelOccupiedWidth() = if (::panel.isInitialized && panel.visibility == View.VISIBLE) panel.layoutParams.width else 0
 
 	/* ---------- tabs ---------- */
 
@@ -697,7 +726,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		val dirty = docs.filter { it.engine != null && it.unsaved }
 		if (dirty.isEmpty()) { exitNow(); return }
 		val c = this
-		val wait = AlertDialog.Builder(c, R.style.MarginDialog).setTitle("Saving…")
+		val wait = AlertDialog.Builder(c, Ui.dialogStyle(c)).setTitle("Saving…")
 			.setMessage("Margin closes when your notes are written into the PDF" + (if (dirty.size > 1) "s" else "") + ".")
 			.setCancelable(false).create()
 		wait.show()
@@ -765,7 +794,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	}
 
 	private fun tabMenu(anchor: View, d: Doc) {
-		val m = PopupMenu(this, anchor)
+		val m = PopupMenu(Ui.popupContext(this), anchor)
 		m.menu.add(0, 1, 0, "Close")
 		if (docs.size > 1) m.menu.add(0, 2, 1, "Close other tabs")
 		m.setOnMenuItemClickListener { item ->
@@ -779,7 +808,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	}
 
 	private fun plusMenu(anchor: View) {
-		val m = PopupMenu(this, anchor)
+		val m = PopupMenu(Ui.popupContext(this), anchor)
 		m.menu.add(0, 1, 0, "Open PDF…")
 		m.menu.add(0, 2, 1, "From the Library")
 		val recent = Store.recent(this).filter { b -> docs.none { it.uri.toString() == b.uri || it.book?.key == b.key } }.take(6)
@@ -900,7 +929,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	}
 
 	private fun repairedNotice() {
-		AlertDialog.Builder(this, R.style.MarginDialog)
+		AlertDialog.Builder(this, Ui.dialogStyle(this))
 			.setTitle("This PDF was damaged")
 			.setMessage("MuPDF repaired it while opening, which is why it was slow. Save a repaired copy? The copy opens quickly next time, and notes save into it quickly.")
 			.setPositiveButton("Save copy") { _, _ -> saveCopy() }
@@ -925,8 +954,18 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
 		super.onActivityResult(requestCode, resultCode, data)
 		if (requestCode == REQ_NOTE_FILE) noteFilePickerOpen = false
+		if (requestCode == REQ_NB_STORAGE && resultCode != RESULT_OK) { pendingNbBook = null; pendingNbThen = null }
 		if (resultCode != RESULT_OK) {
 			if (requestCode == REQ_GALLERY || requestCode == REQ_CAMERA) pendingPicture = null
+			return
+		}
+		if (requestCode == REQ_NB_STORAGE) {
+			val u = data?.data
+			if (u != null) {
+				try { Notebooks.setPublicFolder(this, u) } catch (t: Throwable) { toast("Could not use that folder — notebooks will stay in Margin's folder") }
+			}
+			Store.setNotebookStorageAsked(this, true)
+			resumePendingNotebook()
 			return
 		}
 		if (requestCode == REQ_NB_PNG || requestCode == REQ_NB_TEXT) { data?.data?.let { notebookSaved(requestCode, it) }; return }
@@ -1067,7 +1106,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	}
 
 	private fun saveProblem(d: Doc, err: String) {
-		AlertDialog.Builder(this, R.style.MarginDialog)
+		AlertDialog.Builder(this, Ui.dialogStyle(this))
 			.setTitle("Can't save into “" + d.title + "”")
 			.setMessage("Android didn't let Margin write to this file ($err).\n\nIf you opened it with an older version of Margin, open it again with Open PDF (that gives permission to save). Or save your notes in a copy.")
 			.setPositiveButton("Save a copy") { _, _ -> if (d === cur) saveCopy() }
@@ -1260,19 +1299,19 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			com.artifex.mupdf.fitz.PDFWidget.TYPE_CHECKBOX, com.artifex.mupdf.fitz.PDFWidget.TYPE_RADIOBUTTON -> e.setWidget(page, w.id, null, done)
 			com.artifex.mupdf.fitz.PDFWidget.TYPE_COMBOBOX, com.artifex.mupdf.fitz.PDFWidget.TYPE_LISTBOX -> {
 				if (w.options.isEmpty()) return
-				AlertDialog.Builder(this, R.style.MarginDialog).setTitle(w.name.ifEmpty { "Choose" })
+				AlertDialog.Builder(this, Ui.dialogStyle(this)).setTitle(w.name.ifEmpty { "Choose" })
 					.setSingleChoiceItems(w.options, w.options.indexOf(w.value)) { dlg, which -> dlg.dismiss(); e.setWidget(page, w.id, w.options[which], done) }
 					.setNegativeButton("Cancel", null).show()
 			}
 			else -> {
 				val c = this
-				val et = EditText(c).apply {
+				val et = Ui.styleEditText(EditText(c)).apply {
 					setText(w.value)
 					setSelection(text.length)
 					if (w.multiline) { minLines = 3; gravity = Gravity.TOP } else setSingleLine()
 				}
 				val pad = FrameLayout(c).apply { setPadding(Ui.dp(c, 20f), Ui.dp(c, 8f), Ui.dp(c, 20f), 0); addView(et) }
-				val dlg = AlertDialog.Builder(c, R.style.MarginDialog).setTitle(w.name.ifEmpty { "Fill in" }).setView(pad)
+				val dlg = AlertDialog.Builder(c, Ui.dialogStyle(c)).setTitle(w.name.ifEmpty { "Fill in" }).setView(pad)
 					.setPositiveButton("OK") { _, _ -> e.setWidget(page, w.id, et.text.toString(), done) }
 					.setNegativeButton("Cancel", null).create()
 				dlg.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
@@ -1363,7 +1402,6 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		pages.shapeKind = Store.shapeKind(this)
 		pages.eraserPartial = Store.eraserPartial(this)
 		pages.setTool(t, colourFor(toolKey(t)), toolWidth(t))
-		pages.marginHighlight = pages === mainPages && Store.marginHighlight(this)
 		pages.placeKind = placeKind
 		markDock()
 		fillToolStrip()
@@ -1597,7 +1635,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			gravity = Gravity.CENTER
 			includeFontPadding = false
 			setTextColor(if (useCustom) Color.WHITE else Ui.INK)
-			background = Ui.ripple(Ui.round(if (useCustom) custom else Color.WHITE, Ui.dpf(c, 13f), Ui.dp(c, if (useCustom) 3f else 1f), if (useCustom) Ui.INK else Ui.LINE), Ui.dpf(c, 13f))
+			background = Ui.ripple(Ui.round(if (useCustom) custom else Ui.CARD, Ui.dpf(c, 13f), Ui.dp(c, if (useCustom) 3f else 1f), if (useCustom) Ui.INK else Ui.LINE), Ui.dpf(c, 13f))
 			alpha = if (enabled) 1f else 0.4f
 			isClickable = true
 			contentDescription = if (useCustom) "Custom colour (tap again to edit)" else "Custom colour"
@@ -2058,7 +2096,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		fun more(items: List<String>, run: (String, View) -> Unit) {
 			if (items.isEmpty()) return
 			selBar.addView(barIcon(R.drawable.ic_more_w) { v ->
-				val m = PopupMenu(c, v)
+				val m = PopupMenu(Ui.popupContext(c), v)
 				for ((k, id) in items.withIndex()) m.menu.add(0, k, k, Store.itemLabel(id))
 				m.setOnMenuItemClickListener { item -> run(items[item.itemId], v); true }
 				m.show()
@@ -2226,7 +2264,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		}
 		// Not found (moved or never opened here): let the person find the file once.
 		pendingLink = l
-		AlertDialog.Builder(this, R.style.MarginDialog).setTitle("Find “" + Files.prettyName(l.name) + "”")
+		AlertDialog.Builder(this, Ui.dialogStyle(this)).setTitle("Find “" + Files.prettyName(l.name) + "”")
 			.setMessage("Margin can't find this PDF (it may have been moved). Choose the file once; the link will work from then on.")
 			.setPositiveButton("Find this PDF") { _, _ ->
 				val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/pdf")
@@ -2383,7 +2421,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	/** The ⋯ arrow menu of a sticky note or highlight: "Add arrow", or the three shapes. */
 	private fun annotArrowMore(anchor: View) {
 		val (_, an) = pages.selectedAnnot ?: return
-		val m = PopupMenu(this, anchor)
+		val m = PopupMenu(Ui.popupContext(this), anchor)
 		val ar = an.arrow
 		if (ar == null) m.menu.add(0, 10, 0, "Add arrow")
 		else {
@@ -2399,7 +2437,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	private fun selMore(anchor: View, text: Boolean) {
 		val t = if (text) pages.selectionText() else pages.annotText()
 		val sa = pages.selectedAnnot
-		val m = PopupMenu(this, anchor)
+		val m = PopupMenu(Ui.popupContext(this), anchor)
 		m.menu.add(0, 1, 0, "Share text")
 		m.menu.add(0, 2, 1, "Search in this PDF")
 		if (!text) m.menu.add(0, 3, 2, "Reply")
@@ -2431,7 +2469,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		val d = cur ?: return
 		val (p, an) = pages.selectedAnnot ?: return
 		val o0 = an.obj ?: return
-		val m = PopupMenu(this, anchor)
+		val m = PopupMenu(Ui.popupContext(this), anchor)
 		m.menu.add(0, 1, 0, if (o0.solid) "See-through background" else "Solid background")
 		m.menu.add(0, 3, 4, "Add a picture")
 		m.menu.add(0, 6, 5, "Copy link to here")
@@ -2547,10 +2585,10 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 					setImageBitmap(stampPicture(s))
 					scaleType = ImageView.ScaleType.CENTER_INSIDE
 					setPadding(Ui.dp(c, 8f), Ui.dp(c, 8f), Ui.dp(c, 8f), Ui.dp(c, 8f))
-					background = Ui.ripple(Ui.round(Color.WHITE, Ui.dpf(c, 10f), Ui.dp(c, 1f), Ui.LINE), Ui.dpf(c, 10f))
+					background = Ui.ripple(Ui.round(Ui.CARD, Ui.dpf(c, 10f), Ui.dp(c, 1f), Ui.LINE), Ui.dpf(c, 10f))
 					setOnClickListener { place(s) }
 					if (k >= STAMPS.size) setOnLongClickListener {
-						AlertDialog.Builder(c, R.style.MarginDialog).setTitle("Delete this stamp?")
+						AlertDialog.Builder(c, Ui.dialogStyle(c)).setTitle("Delete this stamp?")
 							.setMessage("Stamps already on pages stay.")
 							.setPositiveButton("Delete") { _, _ -> Store.setStamps(c, Store.stamps(c).filter { it.label != s.label || it.colour != s.colour || it.design != s.design }); dlg?.dismiss(); stampMenu(anchor, page, x, y) }
 							.setNegativeButton("Cancel", null).show()
@@ -2586,7 +2624,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		var design = 0
 		val box = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; setPadding(Ui.dp(c, 20f), Ui.dp(c, 8f), Ui.dp(c, 20f), 0) }
 		val preview = ImageView(c).apply { scaleType = ImageView.ScaleType.CENTER_INSIDE; background = Ui.round(Ui.GROUND, Ui.dpf(c, 10f)); setPadding(Ui.dp(c, 8f), Ui.dp(c, 8f), Ui.dp(c, 8f), Ui.dp(c, 8f)) }
-		val text = EditText(c).apply { hint = "Text, e.g. EXAM (can be empty with a symbol)"; setSingleLine(); inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS }
+		val text = Ui.styleEditText(EditText(c)).apply { hint = "Text, e.g. EXAM (can be empty with a symbol)"; setSingleLine(); inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS }
 		val syms = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL }
 		val cols = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
 		val shapes = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL }
@@ -2619,7 +2657,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		box.addView(HorizontalScrollView(c).apply { isHorizontalScrollBarEnabled = false; addView(cols); setPadding(0, Ui.dp(c, 8f), 0, Ui.dp(c, 4f)) })
 		box.addView(shapes)
 		build()
-		AlertDialog.Builder(c, R.style.MarginDialog).setTitle("New stamp").setView(ScrollView(c).apply { addView(box) })
+		AlertDialog.Builder(c, Ui.dialogStyle(c)).setTitle("New stamp").setView(ScrollView(c).apply { addView(box) })
 			.setPositiveButton("Save and place") { _, _ ->
 				val l = label()
 				if (l.isEmpty()) { toast("Write a text or choose a symbol"); return@setPositiveButton }
@@ -2640,7 +2678,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 
 	/** Asks where a picture should come from (last capture, clipboard, gallery, camera), then calls [done]. */
 	private fun pictureSource(anchor: View, done: (Bitmap) -> Unit) {
-		val m = PopupMenu(this, anchor)
+		val m = PopupMenu(Ui.popupContext(this), anchor)
 		val clips = Clips.list(this)
 		if (lastCapture != null || clips.isNotEmpty()) m.menu.add(0, 1, 0, "Last capture")
 		if (clips.isNotEmpty()) m.menu.add(0, 5, 0, "Clips (" + clips.size + ")…")
@@ -2932,6 +2970,8 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	private var inlineGrowLeft = false
 	private var inlineMinW = 40f
 	private var inlineBusy = false
+	/** Direct typing in the notebook: the box spans from the tap to the page's right margin. */
+	private var inlineFullWidth = false
 
 	private fun startInline(t: EditTarget, text: String) {
 		closePopup()
@@ -2948,7 +2988,15 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		if (inlineExisting != 0) applyFilter()
 		inlineK = pages.screenScale(page)
 		inlineGrowLeft = o.hasTip && o.box.right <= o.tipX + 1f
-		inlineMinW = if (inlineExisting != 0) o.box.width() else 40f
+		inlineFullWidth = inlineExisting == 0 && o.kind == Obj.TYPEWRITER && !o.hasTip && pages === notePages
+		inlineMinW = when {
+			inlineExisting != 0 -> o.box.width()
+			// Direct typing on a notebook page starts at the tap and runs to the
+			// right margin (see onBlankTap): keep that span as the floor so the
+			// first lines wrap at the margin instead of in a narrow column.
+			inlineFullWidth -> o.box.width()
+			else -> 40f
+		}
 		inlineBusy = true
 		applyBase(inlineText, inlineK)
 		inlineText.setText(edStyle.spanned(text, inlineK))
@@ -2968,10 +3016,42 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		inlineText.postDelayed({ (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(inlineText, 0) }, 120)
 	}
 
+	/** Where the notebook pane sits in root coordinates (needed to map its edges to page points). */
+	private fun refreshNoteScreen() {
+		if (pages === notePages) {
+			val a = IntArray(2); val b = IntArray(2)
+			root.getLocationInWindow(a); notePages.getLocationInWindow(b)
+			notePages.screenDx = (b[0] - a[0]).toFloat() - notePages.translationX
+			notePages.screenDy = (b[1] - a[1]).toFloat() - notePages.translationY
+		}
+	}
+
+	/**
+	 * Room from the box to the edge of the part of the page actually visible in its pane,
+	 * in page points. At zoom 1 this is at least the room to the page margin; zoomed in
+	 * (page wider than the pane) it is much less — the live box/editor must wrap there
+	 * instead of running past the pane onto the book (or off the screen).
+	 */
+	private fun inlineVisibleRoom(page: Int, o: Obj): Float {
+		if (pages.width <= 0) return Float.MAX_VALUE
+		refreshNoteScreen()
+		val boxTop = pages.toScreen(page, RectF(o.box.left, o.box.top, o.box.left, o.box.top))
+		val edgeX = if (inlineGrowLeft) pages.screenDx else pages.screenDx + pages.width
+		val pt = pages.pointAtScreen(edgeX, boxTop.top) ?: return Float.MAX_VALUE
+		if (pt.first != page) return Float.MAX_VALUE
+		return if (inlineGrowLeft) o.box.right - pt.second else pt.second - o.box.left
+	}
+
 	private fun inlineMaxW(page: Int, o: Obj): Float {
 		val area = pages.pageArea(page) ?: return 200f
-		val lim = maxOf(inlineMinW, area.width() * 0.4f)
-		val room = if (inlineGrowLeft) o.box.right - area.left - 6f else area.right - 6f - o.box.left
+		val pageRoom = if (inlineGrowLeft) o.box.right - area.left - 6f else area.right - 6f - o.box.left
+		val room = minOf(pageRoom, inlineVisibleRoom(page, o))
+		// A plain new box (and any box on a blank notebook page) may use all the room
+		// to the margin, so a paragraph wraps at the margin — not at 40% of the page.
+		// Boxes already on a book page, and arrow/margin boxes, keep their old bound
+		// so re-editing them does not suddenly reflow across the page.
+		val fullRoom = !inlineGrowLeft && !o.hasTip && (inlineExisting == 0 || pages === notePages)
+		val lim = if (fullRoom) room else maxOf(inlineMinW, area.width() * 0.4f)
 		return maxOf(40f, minOf(lim, room))
 	}
 
@@ -2994,12 +3074,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	private fun layoutInline() {
 		val (page, o) = inline ?: return
 		if (inlineBusy) return
-		if (pages === notePages) {
-			val a = IntArray(2); val b = IntArray(2)
-			root.getLocationInWindow(a); notePages.getLocationInWindow(b)
-			notePages.screenDx = (b[0]-a[0]).toFloat()-notePages.translationX
-			notePages.screenDy = (b[1]-a[1]).toFloat()-notePages.translationY
-		}
+		refreshNoteScreen()
 		val k = pages.screenScale(page)
 		if (Math.abs(k - inlineK) > 0.001f) {
 			// Zoomed: the text is drawn at the new size.
@@ -3012,6 +3087,12 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			inlineText.setText(st.spanned(txt, k))
 			if (a >= 0 && b <= txt.length) inlineText.setSelection(a, b)
 			inlineBusy = false
+			// Zoom also changed how much of the page the pane shows: re-fit the box
+			// to the visible room (inlineMaxW) so the text wraps inside the pane
+			// instead of past its edge. inlineChanged lays the editor out again
+			// (now at the new scale), so there is nothing left to do here.
+			inlineChanged()
+			return
 		}
 		val r = pages.toScreen(page, o.box)
 		// Keep the box between the top bar and the editor above the keyboard.
@@ -3027,10 +3108,23 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		r.offset(0f, ty)
 		val pad = (Art.textInset(o) * k).toInt()
 		val lp = inlineText.layoutParams as FrameLayout.LayoutParams
-		val w = maxOf(r.width().toInt(), Ui.dp(this, 24f))
+		// Keep the editor inside its pane: zoomed in, the box can be wider than the
+		// part of the page on show, and the editor (a child of the root, over every
+		// pane) would otherwise paint text past the notebook's edge. The field
+		// wraps at its own width, so clamping the width wraps the text too.
+		var leftPx = r.left
+		var w = r.width().toInt()
+		if (pages.width > 0) {
+			val paneLeft = pages.screenDx
+			val paneRight = paneLeft + pages.width
+			if (leftPx < paneLeft) leftPx = paneLeft
+			val maxW = (paneRight - leftPx).toInt()
+			if (maxW > 0 && w > maxW) w = maxW
+		}
+		val widthPx = maxOf(w, Ui.dp(this, 24f))
 		val h = maxOf(r.height().toInt() + pad, Ui.dp(this, 20f))
-		if (lp.leftMargin != r.left.toInt() || lp.topMargin != r.top.toInt() || lp.width != w || lp.height != h) {
-			lp.leftMargin = r.left.toInt(); lp.topMargin = r.top.toInt(); lp.width = w; lp.height = h
+		if (lp.leftMargin != leftPx.toInt() || lp.topMargin != r.top.toInt() || lp.width != widthPx || lp.height != h) {
+			lp.leftMargin = leftPx.toInt(); lp.topMargin = r.top.toInt(); lp.width = widthPx; lp.height = h
 			inlineText.layoutParams = lp
 		}
 		if (inlineText.paddingLeft != pad || inlineText.paddingTop != pad) inlineText.setPadding(pad, pad, pad, 0)
@@ -3165,7 +3259,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			for ((k, name) in NOTE_ICONS.withIndex()) if (k < 4) r.addView(noteChip(NOTE_ICON_RES[k], name, null, edCat.isEmpty() && edIcon == name) { edIcon = name; edCat = ""; fillEditorTools() })
 			val cats = Store.noteCats(c)
 			for (cat in cats) r.addView(noteChip(iconRes(cat.icon), cat.name, cat.colour, edCat == cat.name, {
-				AlertDialog.Builder(c, R.style.MarginDialog).setTitle("Delete the kind “" + cat.name + "”?")
+				AlertDialog.Builder(c, Ui.dialogStyle(c)).setTitle("Delete the kind “" + cat.name + "”?")
 					.setMessage("Notes of this kind stay as they are.")
 					.setPositiveButton("Delete") { _, _ -> Store.setNoteCats(c, Store.noteCats(c).filter { it.name != cat.name }); if (edCat == cat.name) edCat = ""; fillEditorTools() }
 					.setNegativeButton("Cancel", null).show()
@@ -3213,7 +3307,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		var icon = "Note"
 		var colour = colours[0]
 		val box = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; setPadding(Ui.dp(c, 20f), Ui.dp(c, 8f), Ui.dp(c, 20f), 0) }
-		val name = EditText(c).apply { hint = "Name, e.g. Exam or Ask sir"; setSingleLine() }
+		val name = Ui.styleEditText(EditText(c)).apply { hint = "Name, e.g. Exam or Ask sir"; setSingleLine() }
 		box.addView(name)
 		val icons = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, Ui.dp(c, 12f), 0, 0) }
 		val cols = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, Ui.dp(c, 12f), 0, 0) }
@@ -3240,7 +3334,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		build()
 		box.addView(icons)
 		box.addView(cols)
-		AlertDialog.Builder(c, R.style.MarginDialog).setTitle("New kind of note").setView(box)
+		AlertDialog.Builder(c, Ui.dialogStyle(c)).setTitle("New kind of note").setView(box)
 			.setPositiveButton("Add") { _, _ ->
 				val n = name.text.toString().trim()
 				if (n.isEmpty()) return@setPositiveButton
@@ -3294,7 +3388,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	}
 
 	private fun sizeMenu(anchor: View, current: Int) {
-		val m = PopupMenu(this, anchor)
+		val m = PopupMenu(Ui.popupContext(this), anchor)
 		for ((k, pt) in PT_SIZES.withIndex()) m.menu.add(0, k, k, (if (pt == current) "✓ " else "") + pt + " pt")
 		m.setOnMenuItemClickListener { item -> setAttr('p', PT_SIZES[item.itemId]); true }
 		m.show()
@@ -3306,7 +3400,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 		val clip = try { cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(c)?.toString() } catch (_: Throwable) { null }
 		val pasted = NoteLink.fromClip(clip)
-		val m = PopupMenu(c, anchor)
+		val m = PopupMenu(Ui.popupContext(c), anchor)
 		if (pasted != null) m.menu.add(0, 1, 0, "Paste link: " + pasted.chip(cur?.book?.key))
 		else m.menu.add(0, 9, 0, "Copy a link first (long-press → Copy link)").isEnabled = false
 		m.menu.add(0, 2, 1, "Website address…")
@@ -3315,9 +3409,9 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			when (item.itemId) {
 				1 -> { edLink = pasted; edLinkChanged = true; fillEditorAttach(); fillEditorTools() }
 				2 -> {
-					val e = EditText(c).apply { hint = "https://"; setSingleLine(); inputType = android.text.InputType.TYPE_TEXT_VARIATION_URI; setText(if (edLink?.isWeb == true) edLink?.url else "") }
+					val e = Ui.styleEditText(EditText(c)).apply { hint = "https://"; setSingleLine(); inputType = android.text.InputType.TYPE_TEXT_VARIATION_URI; setText(if (edLink?.isWeb == true) edLink?.url else "") }
 					val pad = FrameLayout(c).apply { setPadding(Ui.dp(c, 20f), Ui.dp(c, 8f), Ui.dp(c, 20f), 0); addView(e) }
-					AlertDialog.Builder(c, R.style.MarginDialog).setTitle("Link to a website").setView(pad)
+					AlertDialog.Builder(c, Ui.dialogStyle(c)).setTitle("Link to a website").setView(pad)
 						.setPositiveButton("OK") { _, _ ->
 							var u = e.text.toString().trim()
 							if (u.isNotEmpty()) {
@@ -3560,16 +3654,20 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		val t = topWrap.height + Ui.dp(this, 10f)
 		var b = bottomBar.height + Ui.dp(this, 10f)
 		if (notesOpen() && notePlace == Store.PLACE_BOTTOM) b += noteBox.layoutParams.height
-		val rm = when { notesOpen() && notePlace == Store.PLACE_RIGHT -> noteBox.layoutParams.width; panel.visibility == View.VISIBLE -> panel.layoutParams.width; else -> 0 }
+		val rm = when { notesOpen() && notePlace == Store.PLACE_RIGHT -> noteBox.layoutParams.width; panel.visibility == View.VISIBLE -> panelOccupiedWidth(); else -> 0 }
 		if (lp.topMargin != t || lp.bottomMargin != b || lp.rightMargin != rm) { lp.topMargin = t; lp.bottomMargin = b; lp.rightMargin = rm; slider.layoutParams = lp }
 	}
 
 	private fun applyColourToBars() {
-		val c = if (colourOf(cur) >= Store.NIGHT) 0xFF1A1917.toInt() else Ui.PANEL
+		// Status/navigation bars follow a Night/Black *page*; otherwise they follow the
+		// app theme's ground. Dark icons only on a light bar.
+		val night = colourOf(cur) >= Store.NIGHT
+		val c = if (night) 0xFF1A1917.toInt() else Ui.GROUND
 		window.statusBarColor = c
+		window.navigationBarColor = c
 		if (android.os.Build.VERSION.SDK_INT >= 23) {
 			@Suppress("DEPRECATION")
-			window.decorView.systemUiVisibility = if (c == Ui.PANEL) View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR else 0
+			window.decorView.systemUiVisibility = if (!night && !Ui.isDark(this)) View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR else 0
 		}
 	}
 
@@ -3928,7 +4026,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 				val f = cell.getChildAt(0) as FrameLayout
 				val img = f.getChildAt(0) as ImageView
 				val here = p == pages.page
-				f.background = Ui.round(Color.WHITE, Ui.dpf(c, 4f), Ui.dp(c, if (here) 2f else 1f), if (here) Ui.ACCENT else Ui.LINE)
+				f.background = Ui.round(Ui.CARD, Ui.dpf(c, 4f), Ui.dp(c, if (here) 2f else 1f), if (here) Ui.ACCENT else Ui.LINE)
 				f.getChildAt(1).visibility = if (p < d.noteCounts.size && d.noteCounts[p] > 0) View.VISIBLE else View.GONE
 				val lbl = cell.getChildAt(1) as TextView
 				lbl.text = (p + 1).toString()
@@ -3959,11 +4057,11 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	private fun showSearch(d: Doc) {
 		val c = this
 		val box = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
-		val e = EditText(c).apply {
+		val e = Ui.styleEditText(EditText(c)).apply {
 			hint = "Search in this PDF"
 			setSingleLine()
 			imeOptions = EditorInfo.IME_ACTION_SEARCH
-			background = Ui.round(Color.WHITE, Ui.dpf(c, 10f), Ui.dp(c, 1f), Ui.LINE)
+			background = Ui.round(Ui.CARD, Ui.dpf(c, 10f), Ui.dp(c, 1f), Ui.LINE)
 			setPadding(Ui.dp(c, 14f), Ui.dp(c, 10f), Ui.dp(c, 14f), Ui.dp(c, 10f))
 			setText(d.query)
 			setSelection(text.length)
@@ -4129,7 +4227,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			if (cur !== d || isFinishing) { bm.recycle(); return@RenderJob }
 			val editor = CropEditor(this,bm,if (even) b.evenManualCrop else b.oddManualCrop)
 			val holder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(Ui.text(this@ReaderActivity,"Drag the crop edges or corners. Applies to all ${if (even) "even" else "odd"} pages.",13f,Ui.MUTED)); addView(editor,Ui.lp(Ui.MATCH,(resources.displayMetrics.heightPixels*.52f).toInt())) }
-			val dlg = AlertDialog.Builder(this,R.style.MarginDialog).setTitle("Manual crop · page ${page+1}").setView(holder)
+			val dlg = AlertDialog.Builder(this, Ui.dialogStyle(this)).setTitle("Manual crop · page ${page+1}").setView(holder)
 				.setPositiveButton("Apply") { _,_ ->
 					if (even) b.evenManualCrop = editor.value() else b.oddManualCrop = editor.value()
 					b.crop=true; b.evenCrop=false; b.cropPages=""; Store.put(this,b)
@@ -4504,7 +4602,9 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 					val left = x.coerceIn(area.left + 2f, area.right - 44f)
 					val top = y.coerceIn(area.top + 2f, area.bottom - 24f)
 					val style = Store.lastStyle(this, "typewriter") ?: TextStyle(Art.INK, false, false, 11)
-					val obj = Obj(Obj.TYPEWRITER, RectF(left, top, minOf(area.right - 2f, left + 120f), top + 20f), color = Art.INK, style = style)
+					// Start at the tap and run to the right margin: typing wraps at
+					// the margin (startInline keeps this span, see inlineFullWidth).
+					val obj = Obj(Obj.TYPEWRITER, RectF(left, top, area.right - 6f, top + 20f), color = Art.INK, style = style)
 					openEditor(EditTarget.NewObj(page, obj), ""); true
 				}
 			}
@@ -4597,7 +4697,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		val bottom = if (barsShown) bottomBar.height else 0
 		val lp = noteBox.layoutParams as FrameLayout.LayoutParams
 		val mlp = mainPages.layoutParams as FrameLayout.LayoutParams
-		var right = if (panel.visibility == View.VISIBLE && isWide()) panel.layoutParams.width else 0
+		var right = if (panel.visibility == View.VISIBLE && isWide()) panelOccupiedWidth() else 0
 		var bookBottom = 0
 		// A left-edge tool dock reflows the book area like a docked pane does.
 		val left = if (dockOnLeft && barsShown) Ui.dp(this, dockWidthDp) else 0
@@ -4770,7 +4870,8 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			Store.books(this).firstOrNull { it.name == nm }?.let { return it }
 		}
 		Store.books(this).firstOrNull { Store.notebookFor(this, it.key) == nb.id || Store.notebookFor(this, it.name) == nb.id }?.let { return it }
-		Store.recent(this).firstOrNull { !it.isMissing && (!nb.subject || Shelf.subjectOf(it, Store.subjects(this), Store.learnedWords(this)).equals(nb.folder.ifBlank { nb.name }, true)) }?.let { return it }
+		val subs = Store.subjects(this); val lw = Store.learnedWords(this); val al = Store.subjectAliases(this)
+		Store.recent(this).firstOrNull { !it.isMissing && (!nb.subject || Shelf.subjectOf(it, subs, lw, al, Store.subjectsOn(this)).equals(nb.folder.ifBlank { nb.name }, true)) }?.let { return it }
 		return Store.recent(this).firstOrNull { !it.isMissing }
 	}
 
@@ -4805,7 +4906,50 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	}
 
 	/** Creates a notebook file for [b], maps it to the book, opens it, then runs [then]. */
+	/** A notebook creation waiting on the first-time storage-location choice. */
+	private var pendingNbBook: Book? = null
+	private var pendingNbName = ""
+	private var pendingNbSubj = false
+	private var pendingNbFolder = ""
+	private var pendingNbThen: (() -> Unit)? = null
+
+	/** First creation asks where notebooks are saved (this device vs a chosen shared folder). Existing libraries and already-chosen public folders are never asked. */
 	private fun createNotebook(b: Book, name: String, subj: Boolean, folderName: String, then: (() -> Unit)?) {
+		if (Store.notebookStorageAsked(this) || Store.notebooks(this).isNotEmpty() || Notebooks.hasPublicFolder(this)) {
+			Store.setNotebookStorageAsked(this, true)
+			createNotebookNow(b, name, subj, folderName, then)
+			return
+		}
+		pendingNbBook = b; pendingNbName = name; pendingNbSubj = subj; pendingNbFolder = folderName; pendingNbThen = then
+		android.app.AlertDialog.Builder(this, Ui.dialogStyle(this))
+			.setTitle("Where should notebooks be saved?")
+			.setMessage("Notebooks are kept in Margin’s private folder on this tablet (inside the app’s own storage, where they edit safely — they show in Margin’s Notebooks tab, not in Files). You can also keep a copy in a folder you choose (SD card or shared storage) — Margin syncs a copy there whenever a notebook closes. You can change this anytime in Settings → Notebooks.")
+			.setPositiveButton("Margin's folder") { _, _ ->
+				Store.setNotebookStorageAsked(this@ReaderActivity, true)
+				resumePendingNotebook()
+			}
+			.setNeutralButton("Choose a folder…") { _, _ -> pickNotebookFolder() }
+			.setNegativeButton("Cancel") { _, _ -> pendingNbBook = null; pendingNbThen = null }
+			.show()
+	}
+
+	private fun pickNotebookFolder() {
+		val i = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+		try { startActivityForResult(i, REQ_NB_STORAGE) } catch (t: Throwable) {
+			toast("This device can't pick folders — notebooks will stay in Margin's folder")
+			Store.setNotebookStorageAsked(this, true)
+			resumePendingNotebook()
+		}
+	}
+
+	private fun resumePendingNotebook() {
+		val b = pendingNbBook
+		val name = pendingNbName; val subj = pendingNbSubj; val folder = pendingNbFolder; val then = pendingNbThen
+		pendingNbBook = null; pendingNbThen = null
+		if (b != null) createNotebookNow(b, name, subj, folder, then)
+	}
+
+	private fun createNotebookNow(b: Book, name: String, subj: Boolean, folderName: String, then: (() -> Unit)?) {
 		val c = this
 		val chosen = if (subj) name.ifBlank { "Notebook" } else {
 			val base = name.trim().ifBlank { uniqueNotebookName() }
@@ -4838,7 +4982,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	private fun chooseNotebook(b: Book, then: (() -> Unit)?, forSend: Boolean = false) {
 		val c = this
 		val bookName = Files.prettyName(b.name)
-		val subject = Shelf.subjectOf(b, Store.subjects(c), Store.learnedWords(c)).let { if (it == Shelf.OTHER) "" else it }
+		val subject = Shelf.subjectOf(b, Store.subjects(c), Store.learnedWords(c), Store.subjectAliases(c), Store.subjectsOn(c)).let { if (Shelf.canonicalSubject(it, Store.subjectAliases(c)) == Shelf.OTHER) "" else it }
 		val stored = Store.notebooks(c)
 		val mapped = Store.notebookFor(c, b.key) ?: Store.notebookFor(c, b.name)
 		fun mine(k: String) = k == b.key || (k.isNotBlank() && k.substringBeforeLast('|') == b.name)
@@ -4876,7 +5020,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 				orientation = LinearLayout.HORIZONTAL
 				gravity = Gravity.CENTER_VERTICAL
 				minimumHeight = Ui.dp(c, 50f)
-				background = Ui.ripple(Ui.round(Color.WHITE, Ui.dpf(c, 10f), Ui.dp(c, 1f), Ui.LINE), Ui.dpf(c, 10f))
+				background = Ui.ripple(Ui.round(Ui.CARD, Ui.dpf(c, 10f), Ui.dp(c, 1f), Ui.LINE), Ui.dpf(c, 10f))
 				setPadding(Ui.dp(c, 12f), Ui.dp(c, 6f), Ui.dp(c, 12f), Ui.dp(c, 6f))
 				isClickable = true
 				setOnClickListener { picker?.dismiss(); click() }
@@ -4893,7 +5037,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 				orientation = LinearLayout.HORIZONTAL
 				gravity = Gravity.CENTER_VERTICAL
 				minimumHeight = Ui.dp(c, 56f)
-				background = Ui.ripple(if (selected) Ui.round(Ui.ACCENT_SOFT, Ui.dpf(c, 10f), Ui.dp(c, 1f), Ui.ACCENT) else Ui.round(Color.WHITE, Ui.dpf(c, 10f), Ui.dp(c, 1f), Ui.LINE), Ui.dpf(c, 10f))
+				background = Ui.ripple(if (selected) Ui.round(Ui.ACCENT_SOFT, Ui.dpf(c, 10f), Ui.dp(c, 1f), Ui.ACCENT) else Ui.round(Ui.CARD, Ui.dpf(c, 10f), Ui.dp(c, 1f), Ui.LINE), Ui.dpf(c, 10f))
 				setPadding(Ui.dp(c, 12f), Ui.dp(c, 6f), Ui.dp(c, 8f), Ui.dp(c, 6f))
 				isClickable = true
 				setOnClickListener { picker?.dismiss(); use(nb) }
@@ -4927,14 +5071,14 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			isClickable = true
 			setOnClickListener { picker?.dismiss() }
 		})
-		picker = AlertDialog.Builder(c, R.style.MarginDialog).setView(card).create()
+		picker = AlertDialog.Builder(c, Ui.dialogStyle(c)).setView(card).create()
 		picker?.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
 		picker?.show()
 	}
 
 	/** Rename or delete one notebook directly from its row in the picker. */
 	private fun notebookRowMenu(anchor: View, nb: Store.Notebook, picker: AlertDialog?) {
-		val m = PopupMenu(this, anchor)
+		val m = PopupMenu(Ui.popupContext(this), anchor)
 		m.menu.add(0, 1, 0, "Rename notebook…")
 		m.menu.add(0, 2, 1, "Delete notebook…")
 		m.setOnMenuItemClickListener { item ->
@@ -4950,9 +5094,9 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 
 	private fun askText(title: String, hint: String, value: String, ok: (String) -> Unit) {
 		val c = this
-		val e = EditText(c).apply { this.hint = hint; setText(value); setSingleLine(); setSelection(text.length) }
+		val e = Ui.styleEditText(EditText(c)).apply { this.hint = hint; setText(value); setSingleLine(); setSelection(text.length) }
 		val pad = LinearLayout(c).apply { setPadding(Ui.dp(c, 20f), Ui.dp(c, 8f), Ui.dp(c, 20f), 0); addView(e, Ui.lp(Ui.MATCH, Ui.WRAP)) }
-		AlertDialog.Builder(c, R.style.MarginDialog).setTitle(title).setView(pad)
+		AlertDialog.Builder(c, Ui.dialogStyle(c)).setTitle(title).setView(pad)
 			.setPositiveButton("OK") { _, _ -> val s = e.text.toString().trim(); if (s.isNotEmpty()) ok(s) }
 			.setNegativeButton("Cancel", null).show()
 	}
@@ -4993,7 +5137,6 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 				if (b.page >= r.pages) b.page = r.pages - 1
 				notePages.setPageColour(Color.WHITE)
 				notePages.show(e, maxOf(0, b.page), 0f, null, Store.SCROLL, false)
-				notePages.marginHighlight = false
 				updateNotebookFoot()
 				activateNotebook()
 				then?.invoke()
@@ -5082,7 +5225,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	 */
 	private fun notebookMenu(anchor: View) {
 		val nb = noteNb ?: return
-		val m = PopupMenu(this, anchor)
+		val m = PopupMenu(Ui.popupContext(this), anchor)
 		m.menu.add(0, 9, 0, "Rename notebook…")
 		m.menu.add(0, 12, 1, "Delete notebook…")
 		m.menu.add(0, 2, 2, "Delete this page")
@@ -5127,7 +5270,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		val message = if (nb.subject || usedBy > 1)
 			"This subject notebook is used by several books. Its notes and its copy in Margin Notebooks will be removed."
 		else "Its notes and its copy in Margin Notebooks will be removed."
-		AlertDialog.Builder(c, R.style.MarginDialog).setTitle("Delete “${nb.name}”?")
+		AlertDialog.Builder(c, Ui.dialogStyle(c)).setTitle("Delete “${nb.name}”?")
 			.setMessage(message)
 			.setPositiveButton("Delete") { _, _ ->
 				val wasOpen = noteNb?.id == nb.id
@@ -5260,7 +5403,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		val d = noteDoc ?: return
 		if ((d.engine?.pageCount ?: 0) <= 1) { toast("A notebook keeps at least one page"); return }
 		val p = notePages.page
-		AlertDialog.Builder(this, R.style.MarginDialog).setTitle("Delete page " + (p + 1) + "?")
+		AlertDialog.Builder(this, Ui.dialogStyle(this)).setTitle("Delete page " + (p + 1) + "?")
 			.setMessage("Everything on this page goes too.")
 			.setPositiveButton("Delete") { _, _ -> changeNotebookPages(delete = p) }
 			.setNegativeButton("Cancel", null).show()
@@ -5316,7 +5459,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			card.addView(LinearLayout(c).apply {
 				orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
 				minimumHeight = Ui.dp(c, 54f)
-				background = Ui.ripple(Ui.round(Color.WHITE, Ui.dpf(c, 10f), Ui.dp(c, 1f), Ui.LINE), Ui.dpf(c, 10f))
+				background = Ui.ripple(Ui.round(Ui.CARD, Ui.dpf(c, 10f), Ui.dp(c, 1f), Ui.LINE), Ui.dpf(c, 10f))
 				setPadding(Ui.dp(c, 12f), Ui.dp(c, 8f), Ui.dp(c, 12f), Ui.dp(c, 8f))
 				isClickable = true
 				setOnClickListener { dlg?.dismiss(); click() }
@@ -5341,7 +5484,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			gravity = Gravity.END; minHeight = Ui.dp(c, 40f); setPadding(0, Ui.dp(c, 8f), 0, 0); isClickable = true
 			setOnClickListener { dlg?.dismiss() }
 		})
-		dlg = AlertDialog.Builder(c, R.style.MarginDialog).setView(card).create()
+		dlg = AlertDialog.Builder(c, Ui.dialogStyle(c)).setView(card).create()
 		dlg?.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
 		dlg?.show()
 	}
@@ -5505,7 +5648,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		val c = this
 		val card = LinearLayout(c).apply {
 			orientation = LinearLayout.HORIZONTAL
-			background = Ui.round(Color.WHITE, Ui.dpf(c, 12f), Ui.dp(c, 1f), Ui.LINE)
+			background = Ui.round(Ui.CARD, Ui.dpf(c, 12f), Ui.dp(c, 1f), Ui.LINE)
 			elevation = Ui.dpf(c, 8f)
 			setPadding(Ui.dp(c, 5f), Ui.dp(c, 6f), Ui.dp(c, 10f), Ui.dp(c, 6f))
 		}
@@ -5591,15 +5734,25 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		noteDoc?.let { nd -> if (nd.opened && !notebookClosing) saveDoc(nd, force = true) { err -> if (err != null) toast("Notebook save failed: $err") }; noteNb?.let { nb -> if (nd.opened) { nb.page = notePages.page; Store.putNotebook(this, nb) } } }
 		val d = bookDoc()
 		if (d != null && d.opened) d.book?.page = mainPages.page
+		val pauseBooks = ArrayList<Book>()
 		for (x in docs) {
-			x.book?.let { b -> if (x.totalNotes >= 0) b.notes = x.totalNotes; Store.put(this, b) }
+			x.book?.let { b -> if (x.totalNotes >= 0) b.notes = x.totalNotes; pauseBooks.add(b) }
 			if (x.engine?.dirty == true) saveDoc(x)
 		}
+		if (pauseBooks.isNotEmpty()) Store.putAll(this, pauseBooks)
 		saveTabs()
 	}
 
 	override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
 		super.onConfigurationChanged(newConfig)
+		// System light/dark flip (uiMode is handled here, manifest): if the resolved
+		// palette changed, save dirty work then recreate — the old views cannot recolour.
+		if (Ui.isDark(this) != appliedDark) {
+			cur?.let { d -> if (d.engine?.dirty == true) saveDoc(d) }
+			Ui.applyTheme(this)
+			recreate()
+			return
+		}
 		// Do not close/reopen panes (which changes focus or commits editors).
 		topWrap.animate().cancel(); bottomBar.animate().cancel(); slider.animate().cancel()
 		root.requestLayout()

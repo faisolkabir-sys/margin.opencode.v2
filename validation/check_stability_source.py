@@ -273,6 +273,49 @@ class StabilityChecks(unittest.TestCase):
         self.assertIn("Shelf.learnFromManual(this, b)",lib)
         self.assertIn("Shelf.subjectScored(b,",lib)
         self.assertIn("Store.learnedWords(this)",lib)
+        # Perf pass (the harvest/classify above made the Library slow): one shared split
+        # regex, binary-search prefix matching over sorted unique tokens, a per-book
+        # subjectOf cache, the text sample skipped when name+metadata+contents already
+        # classify confidently, and harvested metas written in one debounced putAll batch
+        # instead of a full books-JSON rewrite per book.
+        self.assertIn("val WORD_SPLIT = Regex(",sh)
+        self.assertIn("prefixHit(sec.uniq, k)",sh)
+        self.assertIn("subjectCache",sh)
+        self.assertIn("classifyScored(probe, Store.subjects(ctx), Store.learnedWords(ctx)).score >= 2.0",sh)
+        self.assertIn("pendingMeta",lib)
+        self.assertIn("subjectsBanner(hsDone, hsTotal)",lib)
+        self.assertIn("fun pendingHarvest()",lib)
+        self.assertIn("preparedKeys.add(x.key)",lib)
+        self.assertIn('"Rename…"',lib)
+        self.assertIn("fun renameSubject(",lib)
+        self.assertIn("Store.setLearnedWords(c, lw)",lib)
+        self.assertIn("fun subjectAliases(",st)
+        self.assertIn("fun renameBook(",st)
+        self.assertIn("fun canonicalSubject(",sh)
+        self.assertIn("fun renameBuiltinSubject(",lib)
+        self.assertIn("fun renameBookDialog(",lib)
+        self.assertIn('"Rename PDF"',lib)
+        self.assertIn("fun subjectsOn(",st)
+        self.assertIn("fun notebookStorageAsked(",st)
+        self.assertIn("val harvesting = Store.subjectsOn(ctx)",sh)
+        self.assertIn("fun subjectsPromptCard(",lib)
+        self.assertIn('"Sort PDFs by subject automatically"',self.text("SettingsActivity.kt"))
+        self.assertIn("REQ_NB_STORAGE",r)
+        self.assertIn('"Where should notebooks be saved?"',r)
+        self.assertIn('"Margin\'s folder"',r)
+        self.assertNotIn('"This device"',r)
+        self.assertIn("Store.putAll(this, ArrayList(pendingMeta))",lib)
+        self.assertNotIn('+ "% read"',lib)
+        self.assertNotIn("frac * 100",lib)
+        # Perf pass 2 (startup/close slowness): staged harvesting skips outline+text when
+        # name+metadata already classify confidently; Reader onPause writes books in one
+        # putAll; harvest completions skip view-tree work while the Library is paused.
+        self.assertIn("classifyScored(Files.prettyName(b.name)",sh)
+        r=self.text("ReaderActivity.kt")
+        self.assertIn("Store.putAll(this, pauseBooks)",r)
+        self.assertIn("val hadCover = cover.exists()",lib)
+        self.assertIn("resumed && !hadCover",lib)
+        self.assertNotIn("x.meta = words; Store.put(this, x)",lib)
 
     def test_panel_navigation_closes_in_wide(self):
         # Selecting a chapter (Contents), page (Pages grid) or note jumps via jumpTo(),
@@ -320,6 +363,62 @@ class StabilityChecks(unittest.TestCase):
         self.assertNotIn("capture(pages.selectionRect())",r)
         self.assertNotIn("shareText(this, pages.selectionText()",r)
         self.assertNotIn('"share" -> barIcon(R.drawable.ic_share_w) { v -> textAction(id, v) }',r)
+
+    def test_modern_android_scan_permissions(self):
+        # targetSdk 34: READ_EXTERNAL_STORAGE is auto-denied without a dialog and scoped
+        # storage blocks direct-path walks + redacts MediaStore DATA, so the scan must ask
+        # for READ_MEDIA_DOCUMENTS on API 34+ and carry MediaStore content uris.
+        man=(D.parents[3]/"AndroidManifest.xml").read_text()
+        self.assertIn("READ_MEDIA_DOCUMENTS",man)
+        self.assertIn('READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"',man)
+        lib=self.text("LibraryActivity.kt")
+        self.assertIn("READ_MEDIA_DOCUMENTS",lib)
+        self.assertIn('Folders → Add a folder…',lib)
+        sh=self.text("Shelf.kt")
+        self.assertIn("val uri: String = \"\"",sh)
+        self.assertIn("RELATIVE_PATH",sh)
+        self.assertIn("withAppendedId",sh)
+
+    def test_app_theme(self):
+        # App theme (THEME_PLAN.md): a runtime Palette in Ui.kt replaces the old
+        # const colours; the choice is a new Store pref (existing keys untouched),
+        # picked in Settings, and every screen recreates when the resolved
+        # palette changes. Page colour prefs are unchanged.
+        ui=self.text("Ui.kt")
+        self.assertIn("data class Palette(",ui)
+        self.assertIn("private val LIGHT = Palette(",ui)
+        self.assertIn("private val DARK = Palette(",ui)
+        self.assertIn("fun isDark(c: Context)",ui)
+        self.assertIn("fun applyTheme(c: Context)",ui)
+        self.assertNotIn("const val GROUND",ui)
+        self.assertNotIn("const val ACCENT",ui)
+        st=self.text("Store.kt")
+        self.assertIn('fun themeMode(ctx: Context)',st)
+        self.assertIn('"themeMode"',st)
+        self.assertIn("const val THEME_SYSTEM",st)
+        # Existing page-colour pref untouched.
+        self.assertIn('prefs(ctx).getInt("colour", DAY)',st)
+        s=self.text("SettingsActivity.kt")
+        self.assertIn('"APPEARANCE"',s)
+        self.assertIn('arrayOf("Light", "Dark", "System")',s)
+        self.assertIn("Store.setThemeMode(c, it)",s)
+        self.assertIn("recreate()",s)
+        r=self.text("ReaderActivity.kt")
+        self.assertIn("appliedDark = Ui.applyTheme(this)",r)
+        self.assertIn("Ui.isDark(this) != appliedDark",r)
+        self.assertNotIn("R.style.MarginDialog)",r)
+        lib=self.text("LibraryActivity.kt")
+        self.assertIn("appliedDark = Ui.applyTheme(this)",lib)
+        self.assertNotIn("R.style.MarginDialog)",lib)
+        self.assertIn("Ui.dialogStyle(a)",self.text("Sheets.kt"))
+        self.assertIn("(Ui.ACCENT and 0x00FFFFFF) or 0x40000000",self.text("PageScrollView.kt"))
+        styles=(D.parents[3]/"res/values/styles.xml").read_text()
+        self.assertIn('name="MarginThemeDark"',styles)
+        self.assertIn('name="MarginDialogDark"',styles)
+        self.assertIn('name="MarginPopupDark"',styles)
+        man=(D.parents[3]/"AndroidManifest.xml").read_text()
+        seg=man[man.index('android:name=".ReaderActivity"'):man.index("/activity>",man.index('android:name=".ReaderActivity"'))]
+        self.assertIn("uiMode",seg)
 
     def test_drawables_exist(self):
         res=D.parents[3]/"res"
