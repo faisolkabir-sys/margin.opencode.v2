@@ -1,14 +1,49 @@
-# Margin (native Android) — phases 1–4
+# Margin — PDF Reader & Notes for Android
 
-A fast, minimal PDF reader with notes, built on **MuPDF 1.28.5** (`com.artifex.mupdf:fitz`) and on the ideas and
-project setup of Artifex's **mupdf-android-viewer** (AGPL-3.0, commit in `third_party/MUPDF-VIEWER-COMMIT`).
-Kotlin, classic Android Views, no WebView. App id `com.margin.reader`.
+[![Build Margin APK](https://github.com/faisolkabir-sys/margin.opencode.v2/actions/workflows/build.yml/badge.svg)](https://github.com/faisolkabir-sys/margin.opencode.v2/actions/workflows/build.yml)
+[![Licence: AGPL-3.0](https://img.shields.io/badge/Licence-AGPL--3.0-blue.svg)](COPYING)
+![Android 5.1+](https://img.shields.io/badge/Android-5.1%2B-green.svg)
+
+**Read PDFs. Mark what matters. Keep your notes in the margin.**
+
+🌐 **Website:** [faisolkabir-sys.github.io/margin.opencode.v2](https://faisolkabir-sys.github.io/margin.opencode.v2/) — GitHub Pages, served from [`docs/index.html`](docs/index.html)
+
+Margin is a fast, offline PDF reader for study, built natively for Android on **MuPDF 1.28.5**
+(`com.artifex.mupdf:fitz`) and on the ideas and project setup of Artifex's **mupdf-android-viewer**
+(AGPL-3.0, commit in `third_party/MUPDF-VIEWER-COMMIT`). Kotlin, classic Android Views, no WebView.
+App id `com.margin.reader`, Android 5.1+ (API 22).
+
+- **Notes live in the PDF** — highlights, sticky notes, pen strokes and more are saved as standard
+  PDF annotations, readable in other PDF apps.
+- **A notebook beside every book** — floating, docked right or docked below; pieces dragged from the
+  book keep a chip that jumps back to their page.
+- **Private by design** — no account, no tracking, no ads; Margin asks only for storage access to
+  your PDFs and has **no internet permission**.
+
+> ⚠️ **Preview build:** the current build is the combined development preview — all eleven roadmap
+> workstreams have first-pass changes, and runtime testing is still in progress. It is **not a stable
+> release**. Callout creation is hidden until its redesigned interaction is tested; existing Callout
+> annotations and legacy designs remain supported. See [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
+> and the [publishing kit](docs/PUBLISHING.md).
+
+## Download the preview
+
+1. Open the [latest pre-release](https://github.com/faisolkabir-sys/margin.opencode.v2/releases)
+   and download `Margin.apk`.
+2. Open the file and allow installation if Android asks — or open any PDF from Files and
+   choose **Open with Margin**.
+3. Updates install over the previous build (same signing key), keeping your PDFs and notes.
+
+Prefer to build it yourself? See [Build (GitHub, no Android Studio)](#build-github-no-android-studio) below.
+
+<!-- Screenshots: capture per docs/PUBLISHING.md §4 into docs/screenshots/, then uncomment:
+![Library](docs/screenshots/library.jpg)
+![Notebook beside the book](docs/screenshots/notebook.jpg)
+-->
 
 ## Development roadmap
 
 The approved feature backlog and implementation order are maintained in [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md). These are planned items, not claims that the features are already implemented.
-
-**Combined development preview:** All eleven roadmap workstreams have first-pass source changes. This is an uncompiled development snapshot, not a release build. See [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). Callout creation remains hidden until its redesigned interaction is tested; existing Callout annotations and legacy designs remain supported in the source.
 
 **Notebook:** Opens as a movable floating popup by default. Touching the main PDF hides it without closing the notebook; tap Notebook to reopen at the same position. The notebook's one bar lives inside its pane (switcher chip · close × · ⋯); the book bar never changes. Settings → Notebooks holds the opening mode (Floating / Docked right / Docked below), auto-hide, direct typing, paper, and the shared-storage folder for synced copies; the notebook ⋯ menu offers the same three placements.
 
